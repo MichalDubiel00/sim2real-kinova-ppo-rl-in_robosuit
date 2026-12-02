@@ -1,5 +1,5 @@
 """
-Board pose sources for --board: nominal | x,y,z[,rx,ry,rz] | aruco | webots.
+Board pose sources for --board: nominal | x,y,z[,rx,ry,rz] | aruco | caps | webots.
 """
 
 import time
@@ -24,14 +24,14 @@ def axang_to_R(v):
 def parse_board(s, core):
     if s == "nominal":
         return core.nominal_board_pose()
-    if s in ("webots", "aruco"):
-        return None, None          # webots: TF in the loop; aruco: measured after homing
+    if s in ("webots", "aruco", "caps"):
+        return None, None          # webots: TF in the loop; aruco: after homing; caps: before homing
     v = [float(x) for x in s.split(",")]
     if len(v) == 3:
         return np.array(v), np.eye(3)
     if len(v) == 6:
         return np.array(v[:3]), axang_to_R(v[3:])
-    raise SystemExit("--board: 'nominal', 'x,y,z' or 'x,y,z,rx,ry,rz'")
+    raise SystemExit("--board: 'nominal', 'aruco', 'caps', 'webots', 'x,y,z' or 'x,y,z,rx,ry,rz'")
 
 
 def _to_bgr(m):
@@ -76,3 +76,42 @@ def measure_aruco(node, frames, T_fc, timeout=30.0):
     rot = max(AB.rot_err_deg(Ri, R) for _, Ri in poses)
     return p, R, (f"{len(poses)}/{frames} frames, reprojection med. {np.median(errs):.2f} px, "
                   f"spread {1000 * P.std(0).max():.2f} mm / {rot:.2f} deg")
+
+
+def measure_caps(node, core, prior, frames=20, timeout=20.0):
+    """Board pose from the five red caps (core/cap_board.py): mean of N frames on a still
+    arm that sees the caps. Returns (p, R, report) or (None, None, reason)."""
+    import core.cap_board as CB
+    T_fc = (CB.P_FLANGE_CAM_URDF, CB.R_FLANGE_CAM_URDF)
+    t0, last, q_prev, poses, errs, fails = time.time(), None, None, [], [], {}
+    while len(poses) < frames and time.time() - t0 < timeout:
+        rclpy.spin_once(node, timeout_sec=0.05)
+        m, ci, q = node.img, node.cam_info, node.q
+        if m is None or ci is None or q is None:
+            continue
+        st = (m.header.stamp.sec, m.header.stamp.nanosec)
+        if st == last:
+            continue
+        last = st
+        moving = q_prev is not None and np.max(np.abs(q - q_prev)) > np.radians(0.2)
+        q_prev = q.copy()
+        if moving:
+            fails["arm moving"] = fails.get("arm moving", 0) + 1
+            continue
+        K = np.array(ci.k).reshape(3, 3)
+        D = np.array(ci.d) if len(ci.d) else np.zeros(5)
+        T_bc = CB.compose(core.flange_pose_R(q), T_fc)
+        r = CB.board_from_image(CB.img_to_bgr(m), K, D, T_bc, core.btn_offsets, prior)
+        if "fail" in r:
+            fails[r["fail"]] = fails.get(r["fail"], 0) + 1
+            continue
+        poses.append(r["T_base_board"])
+        errs.append(r["err_px"].max())
+    if not poses:
+        return None, None, f"no valid frame: {fails or 'no image/camera_info/joint_states'}"
+    p, R = CB.average_poses(poses)
+    P = np.array([q for q, _ in poses])
+    rot = max(CB.rot_err_deg(Ri, R) for _, Ri in poses)
+    return p, R, (f"{len(poses)}/{frames} frames, reprojection max med. {np.median(errs):.2f} px, "
+                  f"spread {1000 * P.std(0).max():.2f} mm / {rot:.2f} deg, tilt "
+                  f"{CB.rot_err_deg(R, np.eye(3)):.1f} deg")

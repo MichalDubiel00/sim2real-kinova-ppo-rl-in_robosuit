@@ -77,6 +77,21 @@ has a 5 mm stroke and 25 N). The config also has `horizon: 1000`, while 76/100 i
 h=1500. This model is **not** comparable to any row above under any flags; it only records
 a stage.
 
+## Work in progress: `arm_p85k_177523552.zip` (straight press, docs 6.90)
+
+Training checkpoint, not a hardware model. P85K at 177.52M, adaptive threshold at 42.5 deg (target
+20 deg); eval at 20 deg + floor 0/20 (h=2000, P85K scene). Resume on another machine:
+
+```bash
+mkdir -p logs/board_6dof/arm_p85k/checkpoints
+cp models/arm_p85k_177523552_press_align_state.json logs/board_6dof/arm_p85k/checkpoints/press_align_state.json
+python training/train_board.py --config training/configs/arm_p85k_local.yaml \
+  --resume models/arm_p85k_177523552.zip --timesteps 9100000
+```
+
+Without the state file the threshold restarts at 65 deg. The local config runs 8 envs x 2048; on another
+core count keep n_envs x n_steps = 16384 (e.g. 16 x 1024).
+
 ## What the bucket backup contains
 
 - `backup/decyzyjne/`: models from this manifest (arm_d and arm_sb added 2026-10-15)

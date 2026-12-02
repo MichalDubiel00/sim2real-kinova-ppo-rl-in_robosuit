@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 
-PRESSED, SKIP, STOP = "pressed", "skipped", "stop"
+PRESSED, SKIP, STOP, TARGET = "pressed", "skipped", "stop", "target"
 _KEYS = {"": PRESSED, "w": PRESSED, "n": SKIP, "q": STOP}
 
 
@@ -53,7 +53,43 @@ class OperatorInput:
             return None
 
 
+def parse_cmd(text):
+    """Supervisor GUI command -> event: 'pressed' | 'skipped' | 'stop' | 'target N' -> (TARGET, N)."""
+    t = text.strip().lower()
+    if t in (PRESSED, SKIP, STOP):
+        return t
+    if t.startswith(TARGET):
+        try:
+            return (TARGET, int(t.split()[1]))
+        except (IndexError, ValueError):
+            return None
+    return None
+
+
+class TopicOperator:
+    """Same interface as OperatorInput, commands from std_msgs/String on `topic` (supervisor GUI)."""
+
+    def __init__(self, node, topic="/rl_supervisor/cmd"):
+        from std_msgs.msg import String
+        self.q = queue.Queue()
+        self.alive = True
+        node.create_subscription(String, topic, self._cb, 10)
+
+    def _cb(self, msg):
+        ev = parse_cmd(msg.data)
+        if ev is not None:
+            self.q.put((ev, time.time()))
+
+    def poll(self):
+        try:
+            return self.q.get_nowait()
+        except queue.Empty:
+            return None
+
+
 def selftest():
+    assert parse_cmd("pressed") == PRESSED and parse_cmd(" STOP ") == STOP
+    assert parse_cmd("target 3") == (TARGET, 3) and parse_cmd("target x") is None
     import io
     assert parse("\n") == PRESSED and parse(" W \n") == PRESSED
     assert parse("n\n") == SKIP and parse("q\n") == STOP and parse("x\n") is None

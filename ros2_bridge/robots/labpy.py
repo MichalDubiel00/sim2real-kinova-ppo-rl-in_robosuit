@@ -22,7 +22,11 @@ from robots.base import RobotBase
 
 DRIVER_SCALE = 0.5           # driver multiplies linear and angular values by 0.5
 DEAD_BAND = 0.05             # per component of the message
-WEBAPP_TCP_Z = 0.20          # lab Web App tool: TCP 0.20 m along the flange Z, no rotation
+WEBAPP_TCP_Z = 0.20          # lab Web App tool: TCP 0.20 m along the flange Z
+# Kortex TOOL axes = training-model flange (robot0_right_hand) rotated +90 deg about Z. Fitted on the
+# 19.11 in-air bag: predicted vs measured flange motion cos 0.98 (v) / 0.99 (w); identity gave
+# 0.29 / 0.58 and sent the arm sideways toward the camera (docs 6.80).
+R_FLANGE_TOOL = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
 
 # Saved actions [deg, Web App], measured/saved 12.11 and 18.11.
 POSES_DEG = {
@@ -35,7 +39,7 @@ ROUTE = ["nuc", "Home", "rl_via", "rl_start"]
 
 PROFILE_LAB = dict(twist="/twist_controller/commands", goto="/goto_position",
                    goto_result="/goto_position/result",
-                   img="/kinova_color", info="/kinova_color/camera_info")
+                   img="/kinova_color", info="/kinova_color_camera_info")   # lab topic name (bag 21.11)
 
 
 def pose_error_deg(q, name):
@@ -57,6 +61,7 @@ class LabPyRobot(RobotBase):
         self.create_subscription(Bool, self.prof["goto_result"],
                                  lambda m: setattr(self, "goto_result", bool(m.data)), 1)
         self.n_deadband = 0
+        self.n_limit = 0
 
     # ------------------------------------------------------- state --
     def wait_ready(self, timeout=15.0):
@@ -127,7 +132,11 @@ class LabPyRobot(RobotBase):
     def output(self, v_base, w_base, q):
         """v_base/w_base refer to the grip point in the base frame."""
         with self._lock:
-            _, R = self.core.flange_pose_R(q)
+            # keep j2/j3/j5 out of their last 1.5 deg: Kortex stops the whole arm at a joint limit
+            v_base, w_base, frozen = self.core.limit_twist(q, v_base, w_base, 1.0 / self.args.rate)
+            self.n_limit += int(bool(frozen))
+            _, Rf = self.core.flange_pose_R(q)
+            R = Rf @ R_FLANGE_TOOL           # firmware TOOL frame
             z = R[:, 2]
             # driver controls the Web App TCP, the policy the grip point
             v_base, w_base = shift_point(v_base, w_base, (WEBAPP_TCP_Z - self.core.grip_offset) * z)
@@ -138,7 +147,7 @@ class LabPyRobot(RobotBase):
             if self.send:
                 self._publish(msg)
             self._sent()
-        return ("deadband " if db else "") + ("" if self.send else "dry")
+        return (f"limit j{frozen} " if frozen else "") + ("deadband " if db else "") + ("" if self.send else "dry")
 
     def output_status(self):
         return "" if self.send else "  (--no-send: computed, not published)"

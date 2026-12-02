@@ -59,7 +59,22 @@ SCENE_PS = dict(_LAB, name="ps", cfg=os.path.join(_REPO, "training/configs/arm_p
 # PH: PS fine-tuned from the lab's Home pose (docs 6.78); model set after the run.
 SCENE_PH = dict(_LAB, name="ph", cfg=os.path.join(_REPO, "training/configs/arm_ph.yaml"),
                 model=os.path.join(_REPO, "models/arm_ph.zip"))
-SCENES = {"arm_d": SCENE_ARM_D, "p8f": SCENE_P8F, "ps": SCENE_PS, "ph": SCENE_PH}
+# P85: gripper actually mounted (2F-85, measured 19.11), start rl_start (docs 6.81). Medians from
+# fit_twist_filter.py on arm_p85.yaml with the PS model; model = P85 154.12M.
+SCENE_P85 = dict(_LAB, name="p85", cfg=os.path.join(_REPO, "training/configs/arm_p85.yaml"),
+                 model=os.path.join(_REPO, "models/arm_p85.zip"),
+                 gripper_qpos_med=[0.4681, -0.1309, 0.0411, 0.5320, 0.1498, 0.2480],
+                 gripper_qvel_med=[-0.0047, -0.0459, -0.0039, -0.0033, -0.0282, -0.0021])
+# P85B: constant gripper observation in training (= these values), joint ranges 1.5 deg short (docs 6.83).
+SCENE_P85B = dict(_LAB, name="p85b", cfg=os.path.join(_REPO, "training/configs/arm_p85b.yaml"),
+                  model=os.path.join(_REPO, "models/arm_p85b.zip"),
+                  gripper_qpos_med=[0.4681, -0.1309, 0.0411, 0.5320, 0.1498, 0.2480],
+                  gripper_qvel_med=[0.0] * 6)
+# P85S (docs 6.87): P85B + straight press; same observation contract as P85B.
+SCENE_P85S = dict(SCENE_P85B, name="p85s", cfg=os.path.join(_REPO, "training/configs/arm_p85s.yaml"),
+                  model=os.path.join(_REPO, "models/arm_p85s.zip"))
+SCENES = {"arm_d": SCENE_ARM_D, "p8f": SCENE_P8F, "ps": SCENE_PS, "ph": SCENE_PH, "p85": SCENE_P85,
+          "p85b": SCENE_P85B, "p85s": SCENE_P85S}
 
 # Training noise switched off for the core (posture, stand-off, board, perception, delay, gains).
 NOMINAL_OVERRIDES = dict(board_pos_noise=0.0, percep_pos_bias=0.0, percep_pos_noise=0.0,
@@ -220,6 +235,44 @@ class ObsCore:
         J = np.vstack([jp[:, self.qd_idx], jr[:, self.qd_idx]])   # base = world up to rotation
         x = np.r_[np.asarray(v, dtype=np.float64), np.asarray(w, dtype=np.float64)] * dt
         return J.T @ np.linalg.solve(J @ J.T + damping ** 2 * np.eye(6), x)
+
+    def limit_twist(self, q, v, w, dt, margin_deg=1.5):
+        """Grip-point twist (base frame) with limited joints kept out of the last `margin_deg` of their
+        range: a joint that would enter it is frozen and the rest of the arm realises what it can.
+        This is what the MuJoCo joint limit does in training; Kortex instead stops the whole arm
+        (j5 at -120.4 deg twice on 19.11). Returns (v, w, frozen joint numbers)."""
+        import mujoco
+        sim = self.env.sim
+        m, d = sim.model._model, sim.data._data
+        q = np.asarray(q, dtype=np.float64)
+        jid = [sim.model.joint_name2id(f"{self.pf}joint_{i + 1}") for i in range(6)]
+        x = np.r_[np.asarray(v, dtype=np.float64), np.asarray(w, dtype=np.float64)] * dt
+        sim.data.qpos[self.q_idx] = q
+        mujoco.mj_kinematics(m, d)
+        mujoco.mj_comPos(m, d)
+        jp = np.zeros((3, m.nv)); jr = np.zeros((3, m.nv))
+        mujoco.mj_jacSite(m, d, jp, jr, self.eef_site)
+        J = np.vstack([jp[:, self.qd_idx], jr[:, self.qd_idx]])
+        free = list(range(6))
+        for _ in range(3):
+            Jf = J[:, free]
+            dq = np.zeros(6)
+            dq[free] = Jf.T @ np.linalg.solve(Jf @ Jf.T + 0.02 ** 2 * np.eye(6), x)
+            bad = []
+            for i in free:
+                if not m.jnt_limited[jid[i]]:
+                    continue
+                lo, hi = m.jnt_range[jid[i]] + np.radians([margin_deg, -margin_deg])
+                if (q[i] + dq[i] < lo and dq[i] < 0) or (q[i] + dq[i] > hi and dq[i] > 0):
+                    bad.append(i)
+            if not bad:
+                break
+            free = [i for i in free if i not in bad]
+        frozen = [i + 1 for i in range(6) if i not in free]
+        if not frozen:
+            return np.asarray(v, dtype=np.float64), np.asarray(w, dtype=np.float64), []
+        t = J @ dq / dt
+        return t[:3], t[3:], frozen
 
     # ------------------------------------------- collisions (planning) --
     def collisions(self, q, tol=0.002):
@@ -383,8 +436,12 @@ class RefPlant:
         self.env.reset()
         self.mj = mujoco
         m = self.env.sim.model._model
-        m.geom_contype[:] = 0
-        m.geom_conaffinity[:] = 0
+        # contacts off only with the scene (board, caps, Spot, walls, floor): the closed 2F-85 fingers
+        # push on each other, and without that contact the arm moved ~3x slower than in training (25.11)
+        name = lambda i: mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, i) or ""
+        off = [i for i in range(m.ngeom) if not name(i).startswith(("robot0", "gripper0", "fixed_mount0"))]
+        m.geom_contype[off] = 0
+        m.geom_conaffinity[off] = 0
         rob = self.env.robots[0]
         self.rob = rob
         self.q_idx = np.asarray(rob._ref_joint_pos_indexes)
@@ -393,23 +450,43 @@ class RefPlant:
         self.T = 1.0 / float(cfg.get("control_freq", 20))
         self.base = self.env.sim.data.body_xpos[self.env.sim.model.body_name2id(
             f"{rob.robot_model.naming_prefix}base")].copy()
+        # "internal": joint velocity carried over from the plant's own previous step. Starting each
+        # step from the MEASURED qd counts the arm's lag twice (model accel + hardware lag): on
+        # 25.11 commands rose ~2x slower than in training and the policy overshot (docs 6.82).
+        self.vel_mode = "internal"
+        self.qd_int = None
 
     def reset(self):
-        """New episode: clears the in-loop EMA state."""
+        """New episode: clears the in-loop EMA state and the internal velocity."""
         if getattr(self.env, "_ema_state", None) is not None:
             self.env._ema_state = np.zeros(6)
+        self.qd_int = None
+
+    def gripper_obs(self):
+        """(qpos, qvel) of the plant's gripper in observation units: the policy moved the fingers
+        throughout training, and constant medians gave actions unlike the training ones (25.11)."""
+        o = self.env._get_observations(force_update=True)
+        pf = self.rob.robot_model.naming_prefix
+        return np.asarray(o[f"{pf}gripper_qpos"]).copy(), np.asarray(o[f"{pf}gripper_qvel"]).copy()
+
+    def resync(self):
+        """Next step starts from the measured qd (arm held by a wall, limit or contact)."""
+        self.qd_int = None
 
     def twist(self, q, qd, action):
         """(v[3], w[3]) of the grip point in the base frame over the next control period."""
         sim = self.env.sim
         sim.data.qpos[self.q_idx] = np.asarray(q, dtype=np.float64)
-        sim.data.qvel[self.qd_idx] = np.asarray(qd, dtype=np.float64)
+        use = self.qd_int if (self.vel_mode == "internal" and self.qd_int is not None) else qd
+        sim.data.qvel[self.qd_idx] = np.asarray(use, dtype=np.float64)
         sim.forward()
         p0 = sim.data.site_xpos[self.site].copy()
         R0 = sim.data.site_xmat[self.site].reshape(3, 3).copy()
         a = np.zeros(7)
-        a[:6] = np.clip(np.asarray(action, dtype=np.float64)[:6], -1, 1)
+        act = np.asarray(action, dtype=np.float64)
+        a[:len(act[:7])] = np.clip(act[:7], -1, 1)   # gripper action drives the plant's virtual gripper
         self.env.step(a)
+        self.qd_int = sim.data.qvel[self.qd_idx].copy()
         p1 = sim.data.site_xpos[self.site].copy()
         R1 = sim.data.site_xmat[self.site].reshape(3, 3).copy()
         return (p1 - p0) / self.T, _rotvec(R1 @ R0.T) / self.T

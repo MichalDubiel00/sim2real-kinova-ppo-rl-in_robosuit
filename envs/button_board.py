@@ -78,6 +78,15 @@ class ButtonBoardEnv(ManipulationEnv):
                              curriculum stage 1 (the gate stalls exploration from scratch)
         finger_misuse_cost, contact_speed_cost: v2.5 penalties (rejected), default 0
         dense_align_coef:    axis-alignment dense term weight (v2.3: 0.05)
+        approach_dir_k:      potential shaping on the approach direction (docs 6.90), 0 = off:
+                             phi = k * exp(-dist/range) * exp(-max(0, axis_err - floor_i)/tol)
+        approach_dir_range, approach_dir_tol_deg: distance scale [m] and angle scale [deg] of phi
+        press_align_max_deg: straight press (docs 6.87): with the gripper axis more than this
+                             from a cap's axis the cap does not travel inward (jammed) and a
+                             press does not count; None = off
+        press_align_floor_deg: dict(heights=[h...], caps=[[btn0..btn4] per height]): per-cap lower
+                             bound on that threshold vs arm base height, from the IK feasibility
+                             map (docs 6.89); a cap is never stricter than its geometric minimum
         collision_cost:      per-step arm/board contact penalty (v2.1+: 5.0; use 0.5
                              from scratch, or the policy learns to avoid the board)
         action_rate_cost:    penalty on ||a_t - a_{t-1}||^2
@@ -88,6 +97,11 @@ class ButtonBoardEnv(ManipulationEnv):
         action_ema:          alpha of a low-pass on arm actions inside the loop (None = off);
                              the bridge applies the same filter (docs 6.73)
         obs_vel_scale:       factor on joint/gripper velocity observations; 20/control_freq
+        gripper_obs_const:   [qpos6, qvel6] observed for the gripper instead of the simulated one
+                             (hardware: fingers closed and still; the closed sim fingers chatter
+                             with velocities up to hundreds, docs 6.82). None = simulated.
+        joint_range_margin_deg: limited arm joints lose this margin at both ends (the bridge keeps
+                             the real joints that far from the Kortex limit, which stops the arm)
                              makes a slower loop look like the 20 Hz training loop (docs 6.71)
         depress_shaping_k:   potential shaping on the target's depression (discovery aid)
         depress_clip_buffer: cap on the depth fed to that shaping (docs 6.18)
@@ -166,6 +180,9 @@ class ButtonBoardEnv(ManipulationEnv):
         finger_misuse_cost=0.0,
         contact_speed_cost=0.0,
         dense_align_coef=0.05,
+        approach_dir_k=0.0,
+        approach_dir_range=0.10,
+        approach_dir_tol_deg=10.0,
         collision_cost=5.0,
         action_rate_cost=0.02,
         depress_shaping_k=0.0,
@@ -174,7 +191,11 @@ class ButtonBoardEnv(ManipulationEnv):
         base_x_offset=-0.10,
         base_x_noise=0.0,
         obs_vel_scale=1.0,
+        gripper_obs_const=None,
+        joint_range_margin_deg=0.0,
         activation_depth=None,
+        press_align_max_deg=None,
+        press_align_floor_deg=None,
         **kwargs,
     ):
         self.use_object_obs = use_object_obs
@@ -193,6 +214,12 @@ class ButtonBoardEnv(ManipulationEnv):
         self.finger_misuse_cost = finger_misuse_cost
         self.contact_speed_cost = contact_speed_cost
         self.dense_align_coef = dense_align_coef
+        self.approach_dir_k = float(approach_dir_k)
+        self.approach_dir_range = float(approach_dir_range)
+        self.approach_dir_tol_deg = float(approach_dir_tol_deg)
+        self.press_align_max_deg = (None if press_align_max_deg is None else float(press_align_max_deg))
+        self.press_align_floor_deg = press_align_floor_deg
+        self._cap_hold = None
         self.collision_cost = collision_cost
         self.action_rate_cost = action_rate_cost
         self.depress_shaping_k = depress_shaping_k
@@ -200,6 +227,10 @@ class ButtonBoardEnv(ManipulationEnv):
         self.base_x_offset = base_x_offset
         self.base_x_noise = base_x_noise
         self.obs_vel_scale = float(obs_vel_scale)
+        self.gripper_obs_const = (None if gripper_obs_const is None else
+                                  (np.asarray(gripper_obs_const[0], dtype=np.float64),
+                                   np.asarray(gripper_obs_const[1], dtype=np.float64)))
+        self.joint_range_margin_deg = float(joint_range_margin_deg)
         self._base_x = base_x_offset
         self.activation_depth = (activation_depth if activation_depth is not None
                                  else self.ACTIVATION_DEPTH)
@@ -336,6 +367,7 @@ class ButtonBoardEnv(ManipulationEnv):
         # Potential-based shaping state (reward v2)
         self._prev_dist = None
         self._prev_target = None
+        self._prev_dir_phi = None
         self._prev_action = None
         self._prev_cmd = None
 
@@ -618,6 +650,7 @@ class ButtonBoardEnv(ManipulationEnv):
             self.sim.data.qvel[self._btn_dofadr[i]]  = 0.0
             self.sim.data.qfrc_applied[self._btn_dofadr[i]] = 0.0
         self._btn_latched = [False] * self.N_BUTTONS
+        self._cap_hold = np.zeros(self.N_BUTTONS)
         self._v_cmd_prev = None
         if self.action_delay_steps is None:
             self._delay_d, self._delay_buf = 0, None
@@ -646,6 +679,7 @@ class ButtonBoardEnv(ManipulationEnv):
         # Reset shaping state (reward v2)
         self._prev_dist = None
         self._prev_target = None
+        self._prev_dir_phi = None
         self._prev_action = None
         self._prev_depress = None
         self._prev_depress_target = None
@@ -765,6 +799,22 @@ class ButtonBoardEnv(ManipulationEnv):
         # hard_reset creates a NEW sim each reset: reinstall the hook every time.
         self._install_joint_limit_hook()
         self._apply_button_model()
+        self._apply_joint_range_margin()
+
+    def _apply_joint_range_margin(self):
+        m = getattr(self, "joint_range_margin_deg", 0.0)
+        if not m:
+            return
+        M = self.sim.model._model
+        for k in range(1, 7):
+            jn = f"robot0_joint_{k}"
+            jid = self.sim.model.joint_name2id(jn)
+            if M.jnt_limited[jid]:
+                lo, hi = M.jnt_range[jid]
+                if not getattr(self, "_jr_orig", None):
+                    self._jr_orig = {}
+                lo, hi = self._jr_orig.setdefault(jn, (lo, hi))
+                M.jnt_range[jid] = (lo + np.radians(m), hi - np.radians(m))
 
     def _apply_button_model(self):
         # Applied after model compile on every init; getattr because the first init may run
@@ -900,6 +950,8 @@ class ButtonBoardEnv(ManipulationEnv):
                     elif d.qpos[qa] >= xs:
                         d.qpos[qa] = xs
                         d.qvel[da] = min(float(d.qvel[da]), 0.0)
+            if btn_ok and self.press_align_max_deg is not None and robots:
+                self._jam_misaligned_caps(d, robots[0])
             return out
         return integrate
 
@@ -973,6 +1025,8 @@ class ButtonBoardEnv(ManipulationEnv):
             and depress >= self.activation_depth
             and not self._pressed[tgt]
             and (not self.finger_press_gate or self._finger_on_cap(tgt))
+            and (self.press_align_max_deg is None
+                 or self._press_axis_err_deg(tgt) <= self._press_align_limit(tgt))
         ):
             self._pressed[tgt] = True
             self._current_idx += 1
@@ -998,6 +1052,16 @@ class ButtonBoardEnv(ManipulationEnv):
             r_shape = 0.0
         self._prev_target = tgt
         self._prev_dist = dist
+
+        # Approach direction: pays for lining the gripper axis up with the cap axis near the cap.
+        r_dir = 0.0
+        if self.approach_dir_k:
+            excess = max(0.0, np.degrees(axis_err) - self._press_align_floor(tgt))
+            phi = (self.approach_dir_k * np.exp(-dist / self.approach_dir_range)
+                   * np.exp(-excess / self.approach_dir_tol_deg))
+            if self._prev_dir_phi is not None and self._prev_dir_phi[0] == tgt:
+                r_dir = phi - self._prev_dir_phi[1]
+            self._prev_dir_phi = (tgt, phi)
 
         r_dense = (self.DENSE_COEF * np.exp(-8.0 * dist)
                    + self.dense_align_coef * np.exp(-3.0 * axis_err))
@@ -1065,7 +1129,7 @@ class ButtonBoardEnv(ManipulationEnv):
 
         total = (r_shape + r_dense + r_depress + press_bonus + r_complete
                  + r_collision + r_action + r_finger_misuse + r_contact_speed
-                 + r_approach + r_acc)
+                 + r_approach + r_acc + r_dir)
 
         return total * self.reward_scale / self.REWARD_NORM
 
@@ -1092,6 +1156,17 @@ class ButtonBoardEnv(ManipulationEnv):
                 prop[a:a + 3] = e - shift
                 obs["robot0_proprio-state"] = prop
             obs["robot0_eef_pos"] = e - shift
+        g = getattr(self, "gripper_obs_const", None)
+        if g is not None and "robot0_gripper_qpos" in obs:
+            # g is in observation units; qvel stored unscaled, the block below multiplies by k
+            qv = g[1] / (self.obs_vel_scale or 1.0)
+            obs["robot0_gripper_qpos"] = g[0].copy()
+            obs["robot0_gripper_qvel"] = qv
+            if "robot0_proprio-state" in obs:
+                prop = np.array(obs["robot0_proprio-state"], dtype=np.float64)
+                prop[35:41] = g[0]
+                prop[41:47] = qv
+                obs["robot0_proprio-state"] = prop
         k = self.obs_vel_scale
         if k != 1.0 and "robot0_proprio-state" in obs:
             prop = np.array(obs["robot0_proprio-state"], dtype=np.float64)
@@ -1142,6 +1217,55 @@ class ButtonBoardEnv(ManipulationEnv):
             if robot_geom and board_geom:
                 return True
         return False
+
+    def _press_axis_err_deg(self, i, eef_site=None):
+        """Angle [deg] between the gripper axis and cap i's press axis (as in the obs, |cos|)."""
+        if eef_site is None:
+            eef_site = self.robots[0].eef_site_id[self.robots[0].arms[0]]
+        z = self.sim.data.site_xmat[eef_site].reshape(3, 3)[:, 2]
+        ax = -np.asarray(self.BUTTON_FACES[i][1], dtype=np.float64)
+        c = abs(float(np.dot(z, ax))) / (np.linalg.norm(ax) + 1e-12)
+        return float(np.degrees(np.arccos(np.clip(c, 0.0, 1.0))))
+
+    def _jam_misaligned_caps(self, d, robot):
+        """Straight press: a cap pushed by a gripper tilted beyond press_align_max_deg does not
+        travel inward (a real mushroom jams and needs 15-35 N along its axis); it may spring back."""
+        if self._cap_hold is None:
+            self._cap_hold = np.zeros(self.N_BUTTONS)
+        site = robot.eef_site_id[robot.arms[0]]
+        for i in range(self.N_BUTTONS):
+            if self._btn_latched[i]:
+                continue
+            qa, da = self._btn_qposadr[i], self._btn_dofadr[i]
+            if self._press_axis_err_deg(i, site) > self._press_align_limit(i):
+                if d.qpos[qa] > self._cap_hold[i]:
+                    d.qpos[qa] = self._cap_hold[i]
+                    d.qvel[da] = min(float(d.qvel[da]), 0.0)
+                else:
+                    self._cap_hold[i] = float(d.qpos[qa])
+            else:
+                self._cap_hold[i] = float(d.qpos[qa])
+
+    def _press_align_floor(self, i):
+        """Geometric floor [deg] of cap i at this base height, 0 without a floor table."""
+        f = self.press_align_floor_deg
+        if f is None:
+            return 0.0
+        return float(np.interp(self._base_z, f["heights"], [row[i] for row in f["caps"]]))
+
+    def _press_align_limit(self, i):
+        """Threshold for cap i: the global one, never below the cap's floor at this base height."""
+        lim = self.press_align_max_deg
+        f = self.press_align_floor_deg
+        if f is None:
+            return lim
+        return max(lim, float(np.interp(self._base_z, f["heights"], [row[i] for row in f["caps"]])))
+
+    def set_press_align_max_deg(self, v):
+        self.press_align_max_deg = None if v is None else float(v)
+
+    def get_press_align_max_deg(self):
+        return self.press_align_max_deg
 
     def _finger_on_cap(self, i):
         """True if any gripper finger geom touches button i's cap."""

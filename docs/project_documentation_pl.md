@@ -7930,6 +7930,12 @@ source /opt/ros/humble/setup.bash
 
 ### 6.78. Ramię PH: PS ze startem z pozy Home (chmura, start 2026-11-19)
 
+**Przerwane 19.11 przy 146.40M:** pomiar w labie wykazał, że zamontowany chwytak to **2F-85**
+(rozwarcie 85 mm; Web App ma wpisane 2F-140, sterownik labu domyślnie `2f85`). Scena od 6.65
+(P, P8, P8F, PS, PH) używała `Robotiq140Gripper` z punktem chwytu 0.2075 m od kołnierza wobec
+0.145 m dla 2F-85. Prędkość na c2-standard-8 po przełączeniu: 73 kroki/s (na e2 w pierwszych
+minutach 118–124, przy epizodach bez kontaktu) — c2 nie dała przyspieszenia.
+
 Powody: (1) PS przy leżącym Spocie nie spełnił kryterium kolizji (19.6 kroku/ep przy 0.20 m,
 6.76); (2) trasa na `rl_start` przy leżącym Spocie przecina środkowy grzybek (6.77). Home to
 zapisana akcja labu, osiągana z nuc bez obrotu nadgarstka nad Spotem; start z niej usuwa
@@ -7952,6 +7958,429 @@ Home; wysokość podstawy 0.20, 0.40 i 0.62 m): sukces ≥ 95/100 na każdej wys
 z tablicą ≤ 2.0 na epizod na każdej wysokości; epizody z kontaktem ze Spotem ≤ 5/100; czas do
 sukcesu ≤ 800 kroków. d=1 i drgania raportowane, nie rozstrzygają. Kontrola po 4M: skuteczność
 oceny w trakcie treningu musi rosnąć.
+
+### 6.79. Ramię PH85: start z Home, chwytak 2F-85 (chmura, start 2026-11-19)
+
+Poprawka sceny po pomiarze chwytaka (6.78): `Robotiq85Gripper`, punkt chwytu 0.145 m od kołnierza.
+Start `arm_ps` 146 123 552, **+16M**, cel 162 123 552 (`training/configs/arm_ph85.yaml`); zmiany względem
+PS: chwytak 2F-85 i `init_qpos` = Home. Instancja `kinova-arm-ph85` (e2-standard-8, standard). Uruchomione
+bez lokalnego testu dymnego (konfiguracja różni się od sprawdzonego `arm_ph` tylko klasą chwytaka).
+Odstępy z 2F-85 (symulacja): Home od tablicy 6.5 cm przy 0.20 m, 19.5 przy 0.40, 32.3 przy 0.62; od Spota
+9.9 cm; przejazd nuc → Home wolny.
+
+Kryterium zapisane przed biegiem (n=100, h=2000 przy 8.065 Hz, limity labu, filtr, d=0, start Home,
+2F-85; wysokość podstawy 0.20, 0.40 i 0.62 m): sukces ≥ 95/100 na każdej wysokości; kroki kolizji z tablicą
+≤ 2.0 na epizod na każdej wysokości; epizody z kontaktem ze Spotem ≤ 5/100; czas do sukcesu ≤ 800 kroków.
+d=1 i drgania raportowane. Kontrola po 4M: skuteczność oceny w trakcie treningu musi rosnąć.
+
+### 6.80. Pierwsze próby mostu na sprzęcie, w powietrzu (lab 2026-11-19)
+
+Spot leżący, bez tablicy, PS (scena z 2F-140; zamontowany 2F-85, więc punkt chwytu w obserwacji
+leży 6 cm dalej niż rzeczywisty), `--base-height 0.20`, cel btn0, wirtualna ściana włączona.
+Bagi i CSV: `logs/hw/2026-11-19/`.
+
+| próba | ustawienia | wynik |
+|---|---|---|
+| `dry` | `--no-send` | kontrola pozy startowej 0.04°, `/joint_states` świeże (0 ms), pętla 123.9 ms; pierwszy krok 214 ms (rozgrzewka `RefPlant`) |
+| `air_slow` | prędkość 0.5 | ruch w złą stronę (w prawo, do tyłu, ku kamerze), stop po 0.9 s |
+| `air_slow2` | po poprawce ramy | kierunek poprawny (w górę i w lewo), stop po 0.95 s |
+| `const3s` | stały twist 3 s, bez polityki | 3 s ruchu bez przerwy — sterownik i Kortex przyjmują ciągły twist |
+| `air_slow3` | osłona limitów | 7.3 s ruchu bez zatrzymania, j5 trzymany na −119.75° (8/60 kroków) |
+| `air_slow4` | pełna prędkość, 80 kroków | 9.8 s bez zatrzymania, punkt chwytu 0.18 m/s (mediana; max 0.199), stawy ≤ 46°/s, 0 odwróceń kierunku między krokami; odległość do celu w obserwacji 0.43 → 0.04–0.10 m, krążenie wokół miejsca grzybka |
+
+Znalezione i poprawione:
+- **Rama narzędzia Kortexa** = kołnierz modelu (`robot0_right_hand`) obrócony o +90° wokół Z.
+  Dopasowanie do `air_slow` (24 obroty osi, dwa punkty odniesienia, dwa opóźnienia): zgodność
+  przewidywanego i zmierzonego ruchu kołnierza cos 0.98 (v) / 0.99 (w), następny kandydat 0.88,
+  dotychczasowe założenie 0.29 / 0.58. Po poprawce (`air_slow2`) 0.99 / 1.00. Stała
+  `R_FLANGE_TOOL` w `robots/labpy.py`; atrapa używa tej samej ramy.
+- **Limit stawu 5:** oba wczesne zatrzymania przy j5 = −120.4° (limit ±120.3°); `rl_start` ma
+  j5 = −115.7°. Kortex w trybie twistu zatrzymuje całe ramię i ignoruje dalsze komendy, MuJoCo
+  blokuje tylko staw. `ObsCore.limit_twist`: twist rzutowany tak, by j2/j3/j5 nie weszły
+  w ostatnie 1.5° zakresu (staw zamrożony, reszta realizuje, ile się da) — odpowiednik limitu
+  z treningu. W symulacji PS z `rl_start` przy 0.20 m dochodzi do limitu j5 w 1 z 3 epizodów.
+- Odjazd od tablicy po pętli domyślnie wyłączony (kierunek ku Spotowi i kamerze); rozgrzewka
+  `RefPlant` przed pętlą.
+
+Ściana areny RoboCup: 45 cm na prawo od środkowego grzybka (prostopadła do ściany z tablicą).
+W symulacji (PS, 8 epizodów na wysokość 0.20/0.40/0.62, wszystkie bryły robota i chwytaka,
+obrysy prostopadłościenne) najdalej w prawo sięga bransoleta z kamerą: 12.8 cm (mediana 8.0 cm)
+— zapas ok. 32 cm; do sprawdzenia ponownie dla PH85. Most trzyma punkt chwytu co najmniej 15 cm
+od tej ściany zawsze, także przy `--no-wall` (`--arena-wall-right 0.45`, `--arena-margin 0.15`,
+hamowanie jak przy wirtualnej ścianie); w scenie treningowej ściany nie ma.
+
+`--speed-scale 0.5` zaburza pętlę zamkniętą (polityka trzyma maksymalny obrót, bo ramię nie
+nadąża); do oceny zachowania służą próby przy pełnej prędkości.
+
+### 6.81. PH85 nieudane; ramię P85: 2F-85 ze startu `rl_start` (chmura, start 2026-11-23)
+
+**PH85 (6.79), wynik treningu.** Bieg doszedł do celu 162 123 552 (52 kroki/s, e2-standard-8).
+Średnia długość epizodu przez całe 16M pozostała na horyzoncie 2000 kroków (ocena w trakcie
+treningu: 1973–2000), nagroda oceny wzrosła z −13.4 do −3.9. Polityka uczy się częściowych
+postępów, ale nie kończy zadania; kryterium kontroli (rosnąca skuteczność) niespełnione.
+Przyczyny: (1) dwie zmiany naraz — chwytak (punkt chwytu 6 cm bliżej kołnierza) i start z Home,
+który wymaga obrotu nadgarstka o ok. 180° (j4 0→180°, j5 55→245°) i przejazdu pod tablicę obok
+Spota, czego PS nigdy nie wykonywał; zero-shot PS z 2F-85 z Home: 0–5/20 wciśnięć na grzybek
+i głęboki kontakt ze Spotem, z `rl_start`: 13–16/20 (0.20 i 0.40 m), 2–9/20 (0.62 m);
+(2) hiperparametry dostrajania (lr 3·10⁻⁵, target_kl 0.03): 430 z ok. 980 aktualizacji
+zatrzymanych po pierwszej epoce, 360 po drugiej, odchylenie polityki rośnie 0.54 → 0.62.
+Takie ustawienia wystarczają do korekty działającej polityki, nie do nauki nowego manewru.
+Ocena końcowego modelu (n=20, d=0, start Home, 2F-85): sukces 0/20, 1/20, 0/20 przy 0.20, 0.40,
+0.62 m; średnio 0.7–0.9 z 5 grzybków na epizod (`logs/board_6dof/ph85_quick/`).
+
+**Ramię P85.** Start `arm_ps` 146 123 552, **+8M**, cel 154 123 552
+(`training/configs/arm_p85.yaml`); jedyna zmiana względem PS: chwytak 2F-85. Start `rl_start`,
+dojazd do niego zapisanymi akcjami nuc → Home → `rl_via` → `rl_start` (przejechany na sprzęcie
+19.11). Instancja `kinova-arm-p85` (c2d-highcpu-32; limit projektu 32 vCPU, limit c2 8 vCPU),
+32 środowiska z `n_steps` 512 — 16 384 próbek na aktualizację jak w PS (2048 × 8); `--resume`
+nadpisuje teraz także `n_steps`. Porównywalność z wcześniejszymi ramionami nie jest tu celem. Kryterium zapisane przed biegiem (n=100,
+h=2000 przy 8.065 Hz, limity labu, filtr, d=0, start `rl_start`, 2F-85; wysokość podstawy 0.20,
+0.40 i 0.62 m): sukces ≥ 95/100 na każdej wysokości; kroki kolizji z tablicą ≤ 2.0 na epizod na
+każdej wysokości; epizody z kontaktem ze Spotem ≤ 5/100; czas do sukcesu ≤ 800 kroków. d=1
+i drgania raportowane. Kontrola po 2M: średnia długość epizodu oceny musi spadać.
+
+**P85, wynik treningu (2026-11-24).** Cel 154 123 552 osiągnięty (średnio ok. 230 kroków/s).
+Średnia długość epizodu oceny w trakcie treningu: 1190 (146.3M) → 853 → 505 (150.3M) → 433
+(154.1M), nagroda oceny −5.3 → −0.03; kontrola po 2M spełniona. Model `models/arm_p85.zip`,
+scena mostu `--scene p85`. Szybka ocena 154.12M (n=20, d=0, start `rl_start`, 2F-85; `logs/board_6dof/p85_quick/`):
+0.20 m — 19/20, 296 kroków, kolizje 10.2 na epizod; 0.40 m — 20/20, 223 kroki, 2.2; 0.62 m — 19/20,
+268 kroków, 3.5; kontakt ze Spotem 0/20 na każdej wysokości. Przedłużenie o kolejne 8M, cel 162 123 552, ta sama konfiguracja
+i to samo kryterium.
+
+### 6.82. Pierwsze próby z tablicą (lab 2026-11-25) i dwa błędy mostu
+
+Ustawienie: leżący Spot, podstawa ramienia 0.195 m nad podłogą, środek środkowego grzybka 0.655 m,
+oś podstawy 0.85 m od ściany (deska z Omniboardem 4 cm, czubek środkowego grzybka 16.5 cm przed deską),
+tablica w ramie podstawy (0.81, −0.03, 0.46). Kalibracja odległości odstępem palca od grzybka w Home
+(FK znana, symulacja 6.3 cm). Rzeczywista tablica to krzyż na słupku (puste przestrzenie między
+ramionami), nie pełny blok jak w modelu. Przejazd `rl_via → rl_start` ma przy tym postoju ok. 3.5 cm
+zapasu do środkowego grzybka (symulacja) — dojazd ze Spotem odsuniętym o 5 cm.
+
+Próby (model P85 154.12M, środkowy grzybek): AIR z tablicą przesuniętą o 10 cm bliżej — poza
+rozkładem treningu (cel prawie nad chwytakiem), polityka krąży; próba właściwa — chwytak 29 cm nad
+grzybkiem, potem pod grzybkiem, podważanie od dołu, E-stop. Komendy ramię wykonuje wiernie
+(ruch z FK zgodny z komendą z opóźnieniem ok. 1 kroku). Atrapa kinematyczna odtwarza zachowanie
+sprzętu, co pozwala szukać przyczyn offline. Znalezione w moście:
+
+1. **RefPlant z wyłączonymi WSZYSTKIMI kontaktami** — także między zamkniętymi palcami 2F-85; bez
+   nich ramię w modelu porusza się ok. 3× wolniej niż w treningu (0.04 vs 0.108 m/s w 1. kroku).
+   Poprawka: wyłączone tylko kontakty ze sceną; twist RefPlant zgodny z treningiem co do mm/s.
+2. **Obserwacja chwytaka**: w treningu (`force_gripper_closed`) zamknięte palce drgają w kontakcie,
+   prędkości stawów chwytaka w obserwacji sięgają setek; polityka silnie na nie reaguje. Stałe
+   mediany są poza rozkładem. Poprawka: obserwacja z wirtualnego chwytaka RefPlant
+   (`--gripper-obs plant`, domyślnie); akcje mostu identyczne z treningiem przez pierwsze kroki,
+   dalej chaotyczna dywergencja.
+3. Liczenie kroku RefPlant od zmierzonej prędkości liczy opóźnienie ramienia dwukrotnie;
+   `--ref-vel internal` (domyślnie) startuje od własnej prędkości modelu.
+
+Po poprawkach atrapa z opóźnieniem sprzętu: wychylenie nad grzybek 9–13 cm (przed: 24–30 cm),
+ale bez dojazdu na < 3 cm w 15 s; w symulacji 2.4 s. Do dalszej pracy: atrapa z fizyką (opadanie
+ramienia w `rl_start` przed startem mostu) do oceny statystycznej; wrażliwość polityki na szum
+prędkości palców do usunięcia w treningu (np. maskowanie `gripper_qvel`).
+
+### 6.83. Ramię P85B: scena uzupełniona o wnioski ze sprzętu (chmura, start 2026-11-25)
+
+Zmiany sceny (`training/configs/arm_p85b.yaml`, nowe opcje `ButtonBoardEnv`):
+`gripper_obs_const` — obserwacja chwytaka stała (palce zamknięte, prędkość 0, jak na sprzęcie)
+zamiast drgających w symulacji palców; `joint_range_margin_deg: 1.5` — stawy z ograniczeniem
+zawężone o margines strażnika mostu (Kortex zatrzymuje ramię na limicie); wysokość podstawy od
+0.18 m (lab: tablica 0.46 m nad podstawą, P85 trenowany do 0.44). Model P85 158.12M w nowej
+scenie bez dotrenowania (n=10, d=0): 10/10 przy 0.20 i 0.62 m (mediany 221 i 163 kroków), w starej
+10/10 i 9/10 — polityka nie zależy od szumu palców w ujęciu statystycznym. Dotrenowanie P85
+przerwane na 158 623 552; P85B od tego punktu, +8M, cel 166 623 552, `kinova-arm-p85b`
+(c2d-highcpu-32, 32 środowiska). Kryterium jak dla P85, w scenie P85B. Most: `--scene p85b`
+(te same stałe chwytaka; RefPlant budowany z tej samej konfiguracji). Geometria krzyża tablicy
+(puste przestrzenie między ramionami) jeszcze nie zamodelowana.
+
+**Wynik (2026-11-26).** Trening zakończony na 166 623 552 krokach (ostatnie wartości treningowe:
+długość epizodu 228–237, nagroda 0.49–0.50). Ocena końcowego punktu według kryterium (n=100,
+h=2000 przy 8.065 Hz, d=0, start `rl_start`, scena P85B — `gripper_obs_const` i margines stawów
+wstrzyknięte nakładką `logs/board_6dof/p85b_eval/p85b_eval_wrap.py`, bo `compare_models.py` nie ma
+tych opcji):
+
+| wysokość podstawy | sukces | czas do sukcesu | kontakt z tablicą [kroki/ep] | epizody z kontaktem ze Spotem |
+|---|---|---|---|---|
+| 0.20 m | 99/100 | 208 kroków (25.8 s) | 1.5 (51/100 ep.) | 1/100 |
+| 0.40 m | 100/100 | 170 kroków (21.0 s) | 0.3 (17/100 ep.) | 0/100 |
+| 0.62 m | 99/100 | 164 kroki (20.4 s) | 0.6 (20/100 ep.) | 1/100 |
+
+Kryterium spełnione we wszystkich punktach (≥ 95/100, ≤ 2.0, ≤ 5/100, ≤ 800 kroków). Obie porażki
+to epizody do horyzontu z jednym lub dwoma niewciśniętymi grzybkami i długim kontaktem z tablicą
+(24–25 kroków). W pojedynczych epizodach przy 0.20 i 0.62 m przenikanie z korpusem / kamerą Spota
+do 4 cm (minimum w epizodzie), w 10. percentylu ≥ 9.5 cm. Przy 0.20 m (najbliżej warunków labu
+25.11) najwięcej kontaktów z tablicą. Model na sprzęt: `models/arm_p85b.zip` (= 166.62M).
+
+### 6.84. Okno nadzorcy (`ros2_bridge/tools/supervisor_gui.py`)
+
+Okno PyQt5 na systemowym Pythonie z ROS Humble; most uruchamiany jako proces potomny (Python z condy)
+z `--operator-topic`: komendy nadzorcy na `/rl_supervisor/cmd` (`pressed`, `skipped`, `stop`,
+`target N`), stan pętli na `/rl_supervisor/status` (JSON: krok, cel, kolejność, wyniki, odległość,
+kąt, |v|, |w|, wiek `/joint_states`, flagi ściany i limitów). Zawartość: obraz `/kinova_color`;
+parametry mostu (scena, tablica x,y,z, kolejność, ściana, liczba kroków, `--no-send`, csv); stan na
+żywo; przyciski grzybków (kolor: wciśnięty / pominięty / bieżący; kliknięcie = nowy bieżący cel);
+WCIŚNIĘTY (spacja), Pomiń (N), STOP (Esc — zerowy twist i koniec pętli, po 1.5 s SIGINT; nie
+zastępuje E-stopu); zapisane pozy wyłącznie po jednym odcinku trasy nuc–Home–rl_via–rl_start,
+potwierdzenie odsunięcia Spota na odcinku rl_via ↔ rl_start, powrót do rl_start spoza zapisanych
+póz z potwierdzeniem; zamykanie i otwieranie chwytaka (serwer akcji sterownika). Ruchy do póz
+zablokowane w trakcie pracy mostu. Sprawdzone bez ekranu na atrapie kinematycznej (izolowany RMW).
+Bag na max1 ręcznie, jak dotąd.
+
+    source /opt/ros/humble/setup.bash
+    /usr/bin/python3 ros2_bridge/tools/supervisor_gui.py
+
+### 6.85. Pozycja tablicy z czerwonych grzybków (`ros2_bridge/core/cap_board.py`)
+
+Pomiar położenia tablicy w ramie podstawy ramienia z kamery na nadgarstku Gen3, bez znacznika ArUco.
+Łańcuch: T_base_board = T_base_flange (FK modelu treningowego) · T_flange_cam (URDF Kortexa) ·
+T_cam_board (PnP). Kroki:
+
+1. maska koloru czerwonego w HSV (dwa przedziały odcienia, H ≤ 10 i H ≥ 170, jak w węźle z
+   praktyk `prak2_2_node.py`), otwarcie i domknięcie morfologiczne, kontury okrągłe
+   (kolistość ≥ 0.55); kontury stykające się z krawędzią obrazu odrzucane — ucięty grzybek
+   przesuwa środek ciężkości (8 px w teście syntetycznym);
+2. rzut pięciu grzybków z pozycji wstępnej (miarka) i przypisanie najbliższych plam w bramce
+   120 px z kontrolą pola plamy (promień grzybka 2 cm);
+3. PnP (`SOLVEPNP_ITERATIVE` z pozycji wstępnej + `solvePnPRefineLM`) na znanym układzie 3D szczytów
+   grzybków (`ObsCore.btn_offsets`); grzybek środkowy wystaje 6.3 cm przed płaszczyznę narożnych,
+   więc 4–5 punktów nie jest współpłaszczyznowych;
+4. przy błędzie reprojekcji > 4 px odrzucenie jednego grzybka i ponowne rozwiązanie (minimum 4);
+   średnia z 20 klatek na nieruchomym ramieniu.
+
+Wystarcza obraz kolorowy i `camera_info`; głębia (`depth_check`) służy wyłącznie do kontroli.
+
+**Ekstrynsyka kamery.** `camera_color_frame` w `end_effector_link`: xyz (0, 0.05639, −0.00305),
+rpy (π, π, 0) z `kortex_description` (gen3 6dof, `color_module`). FK łańcucha URDF porównane z FK
+modelu treningowego (2026-11-26) w trzech pozach: położenie zgodne do 0.1 mm, orientacja
+`end_effector_link` = kołnierz modelu obrócony o +90° wokół Z — ta sama macierz co `R_FLANGE_TOOL`
+dopasowana niezależnie z twistów (6.80).
+
+**Poza pomiarowa.** Przy leżącym Spocie (tablica 0.46 m nad podstawą) w `rl_start` kamera patrzy
+poziomo 0.42 m pod tablicą — tablica poza kadrem; w `rl_via` kamera patrzy w górę, w Home jest
+0.20 m od grzybka środkowego i narożne nie mieszczą się w kadrze. Wszystkie pięć grzybków w kadrze
+przy najgorszym założeniu pola widzenia (65° po przekątnej, 1280×720) daje Home cofnięte o 0.25 m
+wzdłuż −x podstawy (kąty ok. [0, −23.6, 196.4, 0, 50.0, 90]°, bez kolizji w modelu; przy 0.20 m
+dolny rząd ucięty krawędzią). Dokładna poza nie jest potrzebna — FK zna aktualne kąty; wystarczy,
+że grzybki są w kadrze. Pozycja tablicy w ramie podstawy nie zmienia się przy ruchu ramienia, więc
+pomiar przed trasą do `rl_start` jest równoważny pomiarowi w `rl_start`.
+
+**Test syntetyczny** (scena P85B, tablica laboratoryjna (0.81, −0.03, 0.46), pozycja wstępna
+przesunięta o 39 mm / 3°, dwie czerwone plamy zakłócające): błąd 0.4 mm / 0.02°, reprojekcja
+0.06 px; z zasłoniętym jednym grzybkiem 0.4 mm. Bag syntetyczny (tablica obrócona 4° / 2°, szum
+obrazu): błąd < 1 mm / 0.2°. Rzeczywiste obrazy nie były jeszcze sprawdzane: niepewne są kolor
+grzybków przy oświetleniu areny, odblaski, zasłanianie przez palce chwytaka i obciążenie środka
+ciężkości przy patrzeniu pod kątem (kopuła grzybka, kilka mm).
+
+**Użycie.**
+- `ros2_bridge/tools/cap_probe.py` — pomiar na żywo lub z bagu (`/joint_states`, `/kinova_color`,
+  `/kinova_color_camera_info` (nazwa w labie wg bagu z 21.11), opcjonalnie głębia), wypisuje gotowe `--board x,y,z[,rx,ry,rz]`
+  i zapisuje obraz z naniesionymi grzybkami i maskę;
+- most: `--board caps --board-prior x,y,z` — pomiar przed bazowaniem (z pozy widzącej tablicę);
+- okno nadzorcy: przycisk „Measure (caps)” przy polu tablicy (pole = pozycja wstępna, wynik wpisany
+  w pole, obraz w `logs/hw/<data>/caps_*.png`); z pozy pomiarowej (do 45° od zapisanej pozy) okno
+  pozwala wrócić do najbliższej zapisanej pozy (Home) z potwierdzeniem.
+
+Sprawdzone: test własny modułu, `cap_probe` na bagu syntetycznym, most w trybie `caps` i okno bez
+ekranu na syntetycznej kamerze (izolowany RMW).
+
+### 6.86. Test mostu z P85B na atrapie z fizyką (2026-11-26)
+
+**Poprawka atrapy.** W `rl_start` staw j5 atrapy opadał o 15.6° w 8 s przed startem mostu (most
+słusznie odmawiał startu). Przyczyna: serwo PD z ograniczonym nawinięciem (`windup` 0.01 rad)
+używa tylko diagonalnego bloku bezwładności ramienia — na nadgarstku siła trzymania < 0.5 N·m —
+a referencja była przeciągana za stawem, gdy zakłócenie (sprzężenie bezwładnościowe z drgającymi
+palcami zamkniętego chwytaka; momenty więzów, bierne i napędów na stawach ramienia = 0) przekraczało
+tę siłę. Dodany człon całkujący z momentem ograniczonym do 3 N·m (siła docisku do grzybka nadal
+ograniczona): dryf 0.4° i stały.
+
+**Diagnoza offline (bez ROS).** Obserwacja budowana przez most (`ObsCore.build`) w stanach epizodu
+treningowego (P85B, podstawa 0.195 m): brak różnic > 1e-3 w żadnej składowej, różnica akcji ≤ 0.0035.
+Pętla mostu (RefPlant → twist) z idealnym ramieniem w scenie z kontaktami i tablicą w miejscu
+laboratoryjnym: 5/5 w 149 krokach. Warianty bez kontaktów nie są miarodajne — polityka korzysta
+z oporu grzybka.
+
+**Sposób wciskania w symulacji.** Grzybki narożne polityka wciska pod kątem 48–64° między osią
+chwytaka a osią grzybka, z punktem chwytu 6–11 cm od grzybka (bokiem palców); tylko środkowy
+na wprost (6–7°). Model grzybka zalicza każdy ruch wzdłuż osi; rzeczywisty E-stop wymaga pchnięcia
+15–35 N z zatrzaskiem — wciśnięcie bokiem może nie zadziałać (zbieżne z podważaniem od dołu 25.11).
+
+**Seria na atrapie** (`mock_labpy --plant sim --base-height 0.195`, opóźnienie sprzętu 60 ms + 65 ms,
+most `--scene p85b --backend labpy --board 0.8169,0,0.445 --sequence 0,1,2,3,4 --press-topic
+/estop_pressed --wall-x -0.015`, 12 przebiegów): 8/12 z kompletem, 51/60 wciśnięć (85 %); czas
+kompletu 266–710 kroków (33–88 s, mediana ok. 48 s; w symulacji przy d=0 średnio 208 kroków).
+Porażki: btn2 (lewy górny) do limitu 400 kroków w 2 przebiegach (i w pierwszym, osobnym), ze stawem
+j3 bliskim wyprostu (osobliwość łokcia) i chwytakiem obróconym o 60–90°; 3 przebiegi zakończone przez
+wirtualną ścianę (ramię 22–45 mm poza granicą: bok lub góra/dół), po zgubieniu orientacji (60–90°). Pętla ROS nie jest deterministyczna: pierwszy
+przebieg 2/5, powtórzenie 5/5. Bez opóźnienia (2 przebiegi) 5/5.
+
+Odniesienie w symulacji przy opóźnieniu jednego kroku (d=1, h=0.20 m, n=100, ta sama nakładka):
+100/100, 267 kroków do sukcesu, kontakt z tablicą 4.1 kroku/ep (80/100 ep.), Spot 1/100. Samo
+opóźnienie nie tłumaczy więc wyniku atrapy (85 % wciśnięć, mediana ok. 390 kroków); różnica leży
+w wykonaniu twistu (RefPlant + serwo atrapy + TCP 0.20 m) względem OSC w treningu. Do wyjaśnienia
+przed kolejnym labem; wynik atrapy jest oszacowaniem ostrożnym, nie dowodem.
+
+### 6.87. Ramię P85S: wciskanie na wprost (chmura, start 2026-11-26)
+
+**Uzasadnienie.** P85B wciska grzybki narożne bokiem palców (48–64° między osią chwytaka a osią
+grzybka, 6.86); rzeczywisty E-stop z zatrzaskiem wymaga pchnięcia 15–35 N wzdłuż osi. Wciskanie na
+wprost daje też siłę osiową na narzędziu jako sygnał wykrycia wciśnięcia (szczyt, potem spadek po
+zatrzaśnięciu), bez dostępu do styków.
+
+**Zmiana środowiska** (`press_align_max_deg`, jedyna zmiana względem P85B): gdy kąt między osią
+chwytaka a osią grzybka przekracza próg, grzybek nie przesuwa się w głąb (model zaklinowanego
+grzyba; w haku fizyki, w każdym podkroku, może tylko wracać na sprężynie), a wciśnięcie nie jest
+zaliczane. Sama bramka zaliczenia nie wystarczała: zatrzask przy 6 mm (zaliczenie 5.9 mm)
+zostawiłby grzybek wciśnięty krzywo i zaliczony później dowolnym dotykiem.
+
+**P85B w nowej regule bez dotrenowania** (n=20 planowane, przerwane po wyraźnym obrazie;
+h=2000, d=0, `rl_start`):
+
+| próg | h 0.20 m | h 0.40 m |
+|---|---|---|
+| 65° | 20/20 | 20/20 |
+| 45° | 8/11 | 2/8 |
+| 30° | 0/7 | 0/7 |
+| 20° | 0/7 (0–1 wciśnięć) | 0/7 |
+
+**Bieg.** Start z P85B 166 623 552, +16M, cel 182 623 552, `kinova-arm-p85s` (c2d-highcpu-32);
+kurikulum progu 65° → 20° przez 10M (początek = punkt startowy, więc wznowienie je kontynuuje),
+potem 6M przy 20°. Ewaluacja w trakcie treningu przy 20° (na starcie bliska zera z konstrukcji).
+Hiperparametry jak P85B. Próg 20° (składowa osiowa cos 20° = 0.94) jest założeniem do sprawdzenia
+siłą zmierzoną na sprzęcie. Kryterium (zapisane w `training/configs/arm_p85s.yaml` przed startem):
+n=100, h=2000, d=0, `rl_start`, scena P85S przy 20°, podstawa 0.20/0.40/0.62 m: sukces ≥ 95/100,
+kontakt z tablicą ≤ 2.0 kroku/ep, kontakt ze Spotem ≤ 5/100 epizodów, czas do sukcesu ≤ 800 kroków;
+raportowane: d=1, kąt przy każdym wciśnięciu, seria mostu na atrapie.
+
+**Wykrywanie wciśnięcia siłą.** Sterownik labu publikuje tylko pozycje stawów.
+`ros2_bridge/tools/kortex_wrench_pub.py` otwiera własną sesję Kortexa i wyłącznie odczytuje
+`BaseCyclic.RefreshFeedback()` (bez komend, kod labu bez zmian): `/kinova_tool_wrench`
+(siła/moment zewnętrzny na narzędziu, estymata Kortexa) i `/kinova_joint_torques` (momenty
+stawów). Próg do ustalenia z nagrania wciśnięć na wprost i samych dotknięć. Sprawdzony lokalnie
+w trybie syntetycznym (40 Hz).
+
+### 6.88. Lab 2026-11-27: pomiar tablicy, kalibracja kamery, pierwszy bieg P85B na sprzęcie
+
+**Wynik P85S.** Do ~177.6M brak sukcesów przy 20°. Długość epizodu w treningu
+rosła od początku kurikulum: 244 kroki przy 65°, 395 przy 60°, 714 przy 51°, 1370 przy 47°,
+~2000 (horyzont) od ~38°. Polityka nie nadążała za kurikulum na żadnym odcinku, więc restart
+z punktu kontrolnego przy ~50° nie usuwa przyczyny.
+
+**Scena.** Spot leżący, spód podstawy ramienia 18.5 cm nad podłogą. Temat `camera_info` w labie
+to `/kinova_color_camera_info` (poprawione w `labpy.py` i `cap_probe.py`). Obraz 640×480,
+`camera_info`: fx 653.7, fy 651.9, cx 311.8, cy 232.4.
+
+**Poza pomiarowa.** Z Home dwa dolne i lewy górny grzybek są poza kadrem, z `nuc` oba górne.
+Wszystkie pięć mieści się w kadrze w punkcie 0.22 trasy stawowej nuc→Home
+(`kortex_poses.py goto-angles 0 281.0 216.1 0 324.4 90`).
+
+**Dopasowanie bez wartości wstępnej.** Przy wartości wstępnej przesuniętej o ~10 cm zachłanne
+przypisanie plam do grzybków było błędne (stały błąd reprojekcji ~64 px na ~300 klatkach).
+Dodano przegląd wszystkich przypisań (SQPnP + LM, co najmniej 4 grzybki). Krzyżak jest symetryczny
+co 90°, więc spośród dopasowań w progu wybierany jest obrót najbliższy wartości wstępnej. Klatka
+surowa z K i kątami zapisywana do `*_raw.npz`.
+
+**Pomiar dotykiem.** Zamknięte końcówki palców 2F-85 kolejno na szczytach grzybków, odczyt pozy
+z Kortexa (TCP w Web App 0.20 m, końcówki palców 0.150 m od kołnierza; `logs/hw/2026-11-27/touch_caps.json`).
+Środkowy grzybek (na wprost, oba palce): (0.669, 0.010, 0.457) m w ramie podstawy; miarka:
+(0.695, 0, 0.470). Tablica dopasowana do pięciu punktów: środek tylnej ściany (0.827, 0.029, 0.458),
+obrót 6° (odchylenie 5.4°, pochylenie 1.8°), residua 4–15 mm. Rozstaw grzybków zmierzony miarką
+(23 cm sąsiednie, 32 cm po przekątnej) zgodny z modelem (23.1 / 32.7 cm). Tablica mieści się
+w obwiedni P85B (reguła postoju dla podstawy 0.185 m: x 0.812, z 0.455).
+
+**Błąd kamery.** `cap_probe` z ekstrynsyką z URDF i K z `camera_info` dawał środkowy grzybek
+w (0.748, 0.011, 0.396), tj. ~8 cm za daleko i ~6 cm za nisko, oraz pochylenie tablicy 11–13°.
+FK zgodne z Kortexem w pozie pomiarowej (1.0°, 6 mm), więc błąd nie pochodzi z kinematyki.
+Dopasowanie do punktów dotyku: obrót kamery ~4.5° wokół osi x kamery i ~2° wokół osi optycznej
+oraz fx ≈ 585 (−10 %); z tą poprawką tablica wychodzi 1.3 cm od pomiaru dotykiem. Poprawka
+wyznaczona z jednej pozy kamery, niezweryfikowana na drugiej i niewpisana do kodu. Do potwierdzenia
+fx: odczyt fabrycznych parametrów modułu wizyjnego (`kortex_poses.py intrinsics`, nieuruchomione).
+W pozach dotyku narożnych grzybków położenie końcówek palców z FK różni się od Kortexa o 11–24 mm
+(w pozie środkowego 7.7 mm) — do wyjaśnienia.
+
+**Bieg P85B na sprzęcie** (most `--scene p85b --backend labpy --board 0.827,0.029,0.458`, 8 Hz,
+nadzorca ręczny, ~12 s, 99 kroków). Twist wykonywany wiernie: wzmocnienie 0.93–0.98, zgodność
+kierunku cos 0.99, opóźnienie ~1 krok; podejrzenie z atrapy (6.86) o rozbieżność w wykonaniu twistu
+nie potwierdziło się. btn0: końcówki palców ~4 cm w lewo od punktu dotyku i ~3 cm za płaszczyzną
+szczytu, siła 27–50 N, brak zatrzasku. btn1: krążenie 3–10 cm od grzybka, krótki styk ~23 N.
+W chwili zatrzymania siła 96 N z punktem chwytu w puszkach (x 0.80); wirtualna ściana (15 mm przed
+tylną płytą) nie chroni puszek, które wystają 4–8 cm przed płytę. Wynik: 0/5.
+
+**Wciśnięcie ręczne** (Deck, środkowy grzybek, na wprost): szczyt siły 55–57 N, zatrzask zadziałał;
+szum siły w spoczynku ~3 N, w ruchu swobodnym 5–10 N. Siła z `tool_external_wrench` Kortexa jest
+wyrażona w ramie podstawy (nacisk wzdłuż osi narzędzia = +x podstawy pojawił się jako −55 N na x);
+etykieta w `kortex_wrench_pub.py` poprawiona na `base`. Końcówki palców przy tym wciśnięciu
+i przy styku btn0 w biegu P85B wypadały w y ≈ 0.05 m, przy pomiarze dotykiem y = 0.010 m —
+możliwe przesunięcie tablicy lub Spota po pomiarze dotykiem, niesprawdzone.
+
+Do zrobienia: stop siłowy w moście (próg wzdłuż osi narzędzia), wolne wciśnięcia do wyznaczenia
+progu zatrzasku, wciśnięcia pod kątem (~30°, ~50°), weryfikacja poprawki kamery na drugiej pozie.
+
+### 6.89. Ramię P85A: mapa wykonalności wciśnięcia na wprost i kurikulum adaptacyjne (2026-11-29)
+
+Bieg P85S (6.87) zakończono na 182.63M bez sukcesów przy 20°. Sprawdzono, czy przyczyną jest
+geometria: dla każdej wysokości podstawy (0.18–0.65 m, 10 punktów) i każdego grzybka szukano IK
+(gałąź „przednia”, ze startu rl_start) dla osi chwytaka odchylonej od osi grzybka o 0–60° co 5°
+(azymut co 45°), z końcówkami palców na grzybku, w granicach stawów, bez kolizji ze Spotem
+i tablicą. Minimalne wykonalne odchylenie [°], btn0…btn4:
+
+| wysokość [m] | btn0 | btn1 | btn2 | btn3 | btn4 |
+|---|---|---|---|---|---|
+| 0.18 | 5 | 10 | 10 | 10 | 5 |
+| 0.25 | 5 | 10 | 5 | 10 | 10 |
+| 0.30 | 0 | 0 | 0 | 0 | 0 |
+| 0.35 | 0 | 0 | 0 | 0 | 0 |
+| 0.40 | 5 | 10 | 10 | 10 | 10 |
+| 0.45 | 5 | 0 | 5 | 5 | 10 |
+| 0.50 | 0 | 0 | 0 | 15 | 40 |
+| 0.55 | 0 | 0 | 0 | 20 | 20 |
+| 0.60 | 0 | 0 | 0 | 40 | 25 |
+| 0.65 | 0 | 0 | 0 | 40 | 30 |
+
+Do ~0.45 m wciśnięcie w granicach 10° jest wykonalne dla wszystkich grzybków; przy wysokiej
+podstawie górne narożne grzybki (btn3, btn4) wymagają 20–40°. Stały próg 20° był więc dla części
+epizodów niewykonalny, a harmonogram 65→20° w 10M nie czekał na politykę (od ~41° epizody
+dochodziły do horyzontu). Wartości są górnymi oszacowaniami (siatka 5°/45°, skończona liczba
+startów IK).
+
+Zmiany w P85A (`training/configs/arm_p85a.yaml`, start arm_p85b 166.62M, budżet +20M):
+- **podłoga per grzybek** `press_align_floor_deg`: próg dla grzybka i = max(próg globalny,
+  podłoga(i, wysokość)), podłoga = minimum z mapy + 10°, interpolacja liniowa po wysokości;
+  efektywnie dotyczy tylko btn3/btn4 powyżej ~0.45 m (np. 50°/37° przy 0.62 m);
+- **kurikulum adaptacyjne** (`PressAlignAdaptive`): próg startuje od 65° i maleje o 2.5° tylko,
+  gdy ≥ 80 % z ostatnich 400 epizodów treningowych kończy się sukcesem; poniżej 30 % rośnie
+  o 2.5° (nie ponad start). Stan zapisywany w `checkpoints/press_align_state.json` (synchronizowany z GCS razem z checkpointami), `--resume` go podejmuje.
+
+Kryterium (zapisane przed biegiem, n=100, h=2000 przy 8.065 Hz, d=0, scena P85A: 20° + podłoga,
+wysokości 0.20/0.40/0.62): sukces ≥ 95/100 na każdej wysokości, kontakt z tablicą ≤ 2.0 kroku/ep,
+kontakt ze Spotem ≤ 5/100, czas do sukcesu ≤ 800 kroków. Reguła postępu: próg ≤ 45° w ciągu +6M
+kroków, inaczej bieg zatrzymany. Test dymny lokalnie (2 envy, okno 2 epizodów): próg 65→55°
+w ~6k kroków, wznowienie podejmuje próg z pliku stanu.
+
+**Przebieg P85A** (VM c2d-highcpu-32, 29–30.11): próg 65→50° w 1.3M kroków (sukces w oknie 0.99→0.82),
+następnie 7.5M kroków przy 50° (sukces 0.70–0.75), 47.5° przy 175.4M, 45° przy 178.6M. Ewaluacja przy 20°
+z podłogą (n=20, h=2000): każdy epizod do horyzontu. 23 % aktualizacji PPO przerywanych przez `target_kl`
+już w pierwszej epoce (P85S 26 %, P85B 5 %). Reguła postępu niespełniona (przy +6M próg 50°), bieg
+zatrzymany przy 180.62M; checkpointy w `gs://…/arms/arm_p85a/`.
+
+### 6.90. Ramię P85K: shaping kierunku podejścia (2026-11-30)
+
+P85A pokazało, że sam próg zaliczenia (wciśnięcie liczy się tylko przy osi w granicy) daje sygnał
+o wyrównaniu wyłącznie w chwili udanego wciśnięcia. P85K dodaje do P85A jeden człon: shaping
+potencjałowy kierunku podejścia
+
+Φ = k · exp(−d / 0.10 m) · exp(−max(0, α − α_min,i) / 10°),  r_dir = Φ(s′) − Φ(s),
+
+gdzie d to odległość punktu chwytu od szczytu bieżącego grzybka, α to kąt osi chwytaka do osi
+grzybka, α_min,i to podłoga geometryczna grzybka przy danej wysokości (6.89). Przy zmianie celu
+różnica nie jest naliczana. Człon jest potencjałowy, więc nie zmienia polityki optymalnej; płaci
+za wyrównywanie osi w pobliżu grzybka. k = 25 = premia za wciśnięcie.
+
+Skala zmierzona na P85B przy progu 45° (4 epizody, h=2000): przy k=10 Σr_dir = 2–5 na epizod wobec
+surowej nagrody −400 … −1340; ujemną część dominuje kara za zmiany akcji (~1000–1200 na epizod),
+kontakt z tablicą 85–230, Spot 0. Kąty wciśnięć P85B przy progu 45°: 18–46°, narożne grzybki
+41–46°. Stąd k podniesione do 25.
+
+Config `training/configs/arm_p85k.yaml`: start arm_p85b 166.62M, budżet +20M, kurikulum
+adaptacyjne i podłoga jak w P85A. Kryterium i reguła postępu (≤45° w +6M) jak w P85A.
 
 ## 7. Napotkane problemy techniczne i rozwiązania
 

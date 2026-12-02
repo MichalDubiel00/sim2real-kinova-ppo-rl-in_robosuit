@@ -241,3 +241,69 @@ gcloud compute instances create kinova-arm-ph --zone=europe-west3-a --machine-ty
 ```
 
 Evaluate with the PS flags and `--init-qpos=0.0,0.2618,-2.2689,0.0,0.9599,1.5708`.
+
+## Arm P85 (2026-11-23, docs 6.81)
+
+`arm_ps` +8M (146 123 552 -> 154 123 552), only change: gripper 2F-85; start rl_start. PH85 (Home
+start + 2F-85, +16M) finished without completed episodes.
+
+```bash
+cloud/bundle.sh BUCKET-NAME logs/board_6dof/arm_ps/arm_ps_146123552.zip
+gcloud compute instances create kinova-arm-p85 --zone=europe-west3-a --machine-type=c2d-highcpu-32 \
+  --provisioning-model=STANDARD --maintenance-policy=MIGRATE --image-family=debian-12 \
+  --image-project=debian-cloud --boot-disk-size=40GB --scopes=storage-rw \
+  --metadata=arm=p85,bucket=BUCKET-NAME,target-steps=154123552,start-ckpt=arm_ps_146123552.zip,start-step=146123552 \
+  --metadata-from-file=startup-script=cloud/startup.sh
+```
+
+32 envs x `n_steps` 512 = 16384 samples per update, as 8 x 2048 (project quota: 32 vCPU in total,
+C2 8). Evaluate with the PS flags plus `--gripper Robotiq85Gripper`.
+
+> ⚠ **Raising `target-steps` on a finished VM** (P85, 24.11): the enabled unit starts on boot
+> before `startup.sh` rewrites it, so the runner saw the old target, wrote `KONIEC` again and
+> shut down. `run_arm.sh` now reads `target-steps` from metadata. Still delete `KONIEC` first.
+
+## Arm P85S (2026-11-26, docs 6.87)
+
+`arm_p85b` 166.62M +16M, only change: straight press (`press_align_max_deg`, curriculum 65 -> 20 deg
+over 10M). The eval env runs at the final 20 deg.
+
+```bash
+cloud/bundle.sh BUCKET-NAME logs/board_6dof/arm_p85b/arm_p85b_166623552.zip
+gcloud compute instances create kinova-arm-p85s --zone=europe-west3-a --machine-type=c2d-highcpu-32 \
+  --provisioning-model=STANDARD --maintenance-policy=MIGRATE --image-family=debian-12 \
+  --image-project=debian-cloud --boot-disk-size=40GB --scopes=storage-rw \
+  --metadata=arm=p85s,bucket=BUCKET-NAME,target-steps=182623552,start-ckpt=arm_p85b_166623552.zip,start-step=166623552 \
+  --metadata-from-file=startup-script=cloud/startup.sh
+```
+
+## Arm P85A (2026-11-29, docs 6.89)
+
+`arm_p85b` 166.62M +20M: straight press with a per-cap floor from the IK feasibility map and an
+adaptive threshold (65 -> 20 deg, -2.5 deg after >= 80 % success over 400 episodes). The threshold
+state lives in `checkpoints/press_align_state.json`, so it survives preemption with the checkpoints.
+Progress rule: threshold <= 45 deg within +6M (`curriculum/press_align_max_deg`).
+
+```bash
+cloud/bundle.sh BUCKET-NAME logs/board_6dof/arm_p85b/arm_p85b_166623552.zip
+gcloud compute instances create kinova-arm-p85a --zone=europe-west3-a --machine-type=c2d-highcpu-32 \
+  --provisioning-model=STANDARD --maintenance-policy=MIGRATE --image-family=debian-12 \
+  --image-project=debian-cloud --boot-disk-size=40GB --scopes=storage-rw \
+  --metadata=arm=p85a,bucket=BUCKET-NAME,target-steps=186623552,start-ckpt=arm_p85b_166623552.zip,start-step=166623552 \
+  --metadata-from-file=startup-script=cloud/startup.sh
+```
+
+P85A stopped at 180.62M on its progress rule (threshold 50 deg at +6M, docs 6.89).
+
+## Arm P85K (prepared 2026-11-30, docs 6.90)
+
+P85A + approach-direction potential shaping (`approach_dir_k: 25`), start `arm_p85b` 166.62M, +20M.
+
+```bash
+cloud/bundle.sh BUCKET-NAME logs/board_6dof/arm_p85b/arm_p85b_166623552.zip
+gcloud compute instances create kinova-arm-p85k --zone=europe-west3-a --machine-type=c2d-highcpu-32 \
+  --provisioning-model=STANDARD --maintenance-policy=MIGRATE --image-family=debian-12 \
+  --image-project=debian-cloud --boot-disk-size=40GB --scopes=storage-rw \
+  --metadata=arm=p85k,bucket=BUCKET-NAME,target-steps=186623552,start-ckpt=arm_p85b_166623552.zip,start-step=166623552 \
+  --metadata-from-file=startup-script=cloud/startup.sh
+```

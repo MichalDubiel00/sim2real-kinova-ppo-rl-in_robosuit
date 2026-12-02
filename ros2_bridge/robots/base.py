@@ -10,6 +10,7 @@ import time
 import numpy as np
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState, Image, CameraInfo
 from std_msgs.msg import Empty
 from rosgraph_msgs.msg import Clock
@@ -49,10 +50,11 @@ class RobotBase(Node):
         self.hb_pub = self.create_publisher(Empty, "/arm_d_bridge/heartbeat", 10)
         self.img = self.cam_info = None
         self._cam_subs = []
-        if args.board == "aruco":
+        if args.board in ("aruco", "caps"):
+            qos = qos_profile_sensor_data if args.board == "caps" else 1   # lab camera QoS unknown
             self._cam_subs = [
-                self.create_subscription(Image, self.prof["img"], lambda m: setattr(self, "img", m), 1),
-                self.create_subscription(CameraInfo, self.prof["info"], lambda m: setattr(self, "cam_info", m), 1)]
+                self.create_subscription(Image, self.prof["img"], lambda m: setattr(self, "img", m), qos),
+                self.create_subscription(CameraInfo, self.prof["info"], lambda m: setattr(self, "cam_info", m), qos)]
         # Webots: pace on sim time (at RTF 0.70 wall pacing would run the policy at
         # ~29 Hz sim time). Hardware has no /clock -> wall clock.
         self.sim_t = None

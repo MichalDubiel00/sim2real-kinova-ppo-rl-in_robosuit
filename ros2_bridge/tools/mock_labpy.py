@@ -37,7 +37,7 @@ from rosgraph_msgs.msg import Clock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from core.obs_core import ObsCore, SCENES, NOMINAL_OVERRIDES, wrap_pi
-from robots.labpy import POSES_DEG
+from robots.labpy import POSES_DEG, R_FLANGE_TOOL
 
 JOINTS = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"]
 Q_LO = np.array([-np.inf, -2.25, -2.58, -np.inf, -2.10, -np.inf])
@@ -49,7 +49,7 @@ class SimPlant:
     """Training scene driven by a joint velocity loop (no OSC, no policy)."""
     sim_clock = True
 
-    def __init__(self, scene, base_height, q0, kv=90.0, kp=2000.0, windup=0.01):
+    def __init__(self, scene, base_height, q0, kv=90.0, kp=2000.0, windup=0.01, ki=4000.0, tau_i_max=3.0):
         import mujoco
         import yaml
         from envs.button_board import ButtonBoardEnv
@@ -73,6 +73,8 @@ class SimPlant:
         self.base = env.sim.data.body_xpos[env.sim.model.body_name2id("robot0_base")].copy()
         self.dt = float(self.m.opt.timestep)
         self.kv, self.kp, self.windup = kv, kp, windup
+        self.ki, self.tau_i_max = ki, tau_i_max
+        self.tau_i = np.zeros(6)
         # gripper closed as in training: let the env's gripper controller close it, then hold its ctrl
         for _ in range(15):
             env.step(np.zeros(7))
@@ -88,6 +90,8 @@ class SimPlant:
         self.d.qpos[self.qi] = q
         self.d.qvel[self.vi] = 0.0
         self.q_ref = np.asarray(q, dtype=np.float64).copy()
+        if hasattr(self, "tau_i"):
+            self.tau_i[:] = 0.0
         self.mj.mj_forward(self.m, self.d)
 
     def q(self):
@@ -115,7 +119,12 @@ class SimPlant:
         # bounded so a blocked arm cannot wind up beyond ~kp*windup
         q = d.qpos[self.qi]
         self.q_ref = q + np.clip(self.q_ref + qd_des * self.dt - q, -self.windup, self.windup)
-        tau = Ma @ (self.kp * (self.q_ref - q) + self.kv * (qd_des - d.qvel[self.vi])) + d.qfrc_bias[self.vi]
+        # integral torque, capped: the wrist PD alone (|tau| < 0.5 Nm at windup) let j5 drift 15 deg
+        # in 8 s at rl_start under the chattering closed gripper
+        err = self.q_ref - q
+        self.tau_i = np.clip(self.tau_i + self.ki * np.diag(Ma) * err * self.dt, -self.tau_i_max, self.tau_i_max)
+        tau = (Ma @ (self.kp * err + self.kv * (qd_des - d.qvel[self.vi])) + self.tau_i
+               + d.qfrc_bias[self.vi])
         d.ctrl[self.act] = 0.0
         d.qfrc_applied[:] = 0.0
         d.qfrc_applied[self.vi] = tau
@@ -251,7 +260,8 @@ class MockLab(Node):
         self.delay.append((now, self.cmd.copy()))
         while self.delay and now - self.delay[0][0] >= self.a.dead:
             self.held = self.delay.popleft()[1]
-        _, R = self.p.flange()
+        _, Rf = self.p.flange()
+        R = Rf @ R_FLANGE_TOOL                                # measured Kortex TOOL axes
         v, w = R @ self.held[:3], R @ self.held[3:]          # TOOL -> base
         v *= min(1.0, self.a.v_cap / max(np.linalg.norm(v), 1e-12))
         w *= min(1.0, self.a.w_cap / max(np.linalg.norm(w), 1e-12))

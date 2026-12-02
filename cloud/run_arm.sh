@@ -8,6 +8,11 @@ set -uo pipefail
 ARM="${ARM:?brak ARM}"              # k | s | sm | sb
 BUCKET="${BUCKET:?brak BUCKET}"
 TARGET="${TARGET:-90123552}"        # 86 123 552 + 4M
+# Metadata wins over the unit's Environment: an enabled unit starts on boot before startup.sh
+# rewrites it, so a raised target-steps would otherwise read as "reached" (P85, 24.11).
+MD_TARGET=$(curl -sf -H "Metadata-Flavor: Google" \
+  "http://metadata.google.internal/computeMetadata/v1/instance/attributes/target-steps" 2>/dev/null) \
+  && [ -n "$MD_TARGET" ] && TARGET="$MD_TARGET"
 REPO="${REPO:-/opt/kinova/repo}"
 # Start checkpoint from metadata (K/S/SM/SB from e6ab 86.12M, D from arm_sb 90.12M).
 START_NAZWA="${START_NAZWA:-ppo_board_86123552_steps.zip}"

@@ -12,7 +12,9 @@ checks the start pose instead.
   # lab, policy computed but nothing sent (arm at rl_start):
   ... bridge_node.py --scene ps --backend labpy --no-send --base-height 0.20 --steps 40
 
---board: nominal | aruco | webots | "x,y,z[,rx,ry,rz]" in the arm base frame.
+--board: nominal | aruco | caps | webots | "x,y,z[,rx,ry,rz]" in the arm base frame.
+  caps: red E-stop caps (core/cap_board.py), measured BEFORE homing from a pose that sees them
+  (lying Spot: Home, ~25 cm back); --board-prior = tape-measure pose for the association.
 """
 
 import sys
@@ -29,14 +31,14 @@ import rclpy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core.obs_core import ObsCore, RefPlant, JointUnwrapper, SCENES, _quat2mat, wrap_pi
 from core.twist_out import ActionToTwist, StaticTwist, ALPHA_ROBOSUITE, BETA_ROBOSUITE
-from core.safety import wall_for
+from core.safety import wall_for, VirtualWall
 from core.webots_truth import WebotsBoardTruth
 import core.step_test as ST
 import core.aruco_board as AB
 import core.operator_input as OP
 from robots import BACKENDS, make_robot
 from robots.base import GRIP_OFFSET
-from board import parse_board, measure_aruco
+from board import parse_board, measure_aruco, measure_caps
 
 WORLD_FILE = os.path.expanduser("~/Batchelor/webots_ros2_spot/worlds/spot.wbt")
 # Flange (end_effector_link) rotation vs robosuite eef_quat, measured in Webots (6.26);
@@ -72,6 +74,18 @@ def startup_check(node, core, unw, board_p, board_R):
     return d_pos < 0.005 and d_ang < 2.0, rep
 
 
+class _Chain:
+    """Two velocity limits applied in turn (board wall, arena side wall)."""
+
+    def __init__(self, a, b):
+        self.a, self.b = a, b
+
+    def filter(self, p, v):
+        v, stop_a, d_a = self.a.filter(p, v)
+        v, stop_b, d_b = self.b.filter(p, v)
+        return v, stop_a or stop_b, " ".join(x for x in (d_a, d_b) if x)
+
+
 class RefTwist:
     """Action -> twist through the training plant (RefPlant) from the measured state."""
     needs_state = True
@@ -81,6 +95,9 @@ class RefTwist:
 
     def reset(self):
         self.plant.reset()
+
+    def resync(self):
+        self.plant.resync()
 
     def step(self, action, q, qd):
         v, w = self.plant.twist(q, qd, action)
@@ -189,12 +206,20 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
         node.create_subscription(Int32, args.press_topic, lambda m: press_evt.append(int(m.data)), 10)
         print(f"[bridge] targets switch on {args.press_topic} (distance only warns)")
     si, hold, k_tgt, reached = 0, 0, 0, []
-    op = OP.OperatorInput() if args.operator else None
+    op = OP.TopicOperator(node) if args.operator_topic else (OP.OperatorInput() if args.operator else None)
+    import json
+    from std_msgs.msg import String
+    status_pub = node.create_publisher(String, "/rl_supervisor/status", 10)
+    done = {}                                   # target -> "pressed" | "skipped"
+
+    def publish_status(**kw):
+        status_pub.publish(String(data=json.dumps(kw)))
     warned_near = warned_long = False
     print(f"[bridge] target sequence: {seq}")
     if op:
-        print("[operator] YOU switch targets: Enter = pressed, n = skipped, q = stop "
-              f"(now btn{seq[0]})", flush=True)
+        how = ("supervisor GUI (/rl_supervisor/cmd)" if args.operator_topic
+               else "Enter = pressed, n = skipped, q = stop")
+        print(f"[operator] YOU switch targets: {how} (now btn{seq[0]})", flush=True)
     print(f"{'step':>4} {'tgt':>4} {'dist':>8} {'align':>7} {'|a|':>6} {'sat':>6} {'|v|':>6} {'|w|':>6} {'js age':>8}  output")
     t_start = time.time()
     node.spin_for(0.2)
@@ -211,7 +236,12 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
         if bp is not None:
             board_p, board_R = bp, bR
         tgt = seq[si]
-        flat, obs = core.build(q, node.qd, board_p, board_R, tgt)
+        # gripper obs from the plant's virtual gripper (driven by the policy's gripper action, as in
+        # training); medians until the plant has stepped once or with --gripper-obs median
+        g = "median"
+        if args.gripper_obs == "plant" and getattr(to_twist, "plant", None) is not None and k > 0:
+            g = to_twist.plant.gripper_obs()
+        flat, obs = core.build(q, node.qd, board_p, board_R, tgt, gripper=g)
         a, _ = model.predict(flat, deterministic=True)
         v, w = (to_twist.step(a, q, node.qd) if getattr(to_twist, "needs_state", False)
                 else to_twist.step(a))
@@ -225,9 +255,15 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
                 break
             out = d_w
         out = (out + " " + node.output(v, w, q)).strip()
+        if hasattr(to_twist, "resync") and "clipped" in out:
+            to_twist.resync()            # the arm did not get the plant's twist
         dist = float(obs["target_distance"][0])
         align = float(np.degrees(obs["eef_align_with_target"][0]))
         ev = op.poll() if op else None
+        publish_status(state="running", step=k, target=int(tgt), seq=[int(x) for x in seq], idx=si,
+                       done={str(t): r for t, r in done.items()}, dist=round(dist, 4), align=round(align, 1),
+                       v=round(float(np.linalg.norm(v)), 3), w=round(float(np.linalg.norm(w)), 3),
+                       age_ms=round(age, 1), flags=out, k_tgt=k_tgt)
         if k % 5 == 0 or k == args.steps - 1:
             print(f"{k:4d} {tgt:4d} {dist:8.3f} {align:6.1f}° {np.abs(a[:6]).mean():6.2f} "
                   f"{100 * np.mean(np.abs(a[:6]) > 0.99):5.0f}% {np.linalg.norm(v):6.3f} "
@@ -256,7 +292,18 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
             if ev[0] == OP.STOP:
                 print(f"[operator] STOP at btn{tgt} after {k_tgt} steps", flush=True)
                 break
+            if isinstance(ev[0], tuple) and ev[0][0] == OP.TARGET:
+                n = ev[0][1]
+                if 0 <= n < 5:
+                    seq = seq[:si] + [n] + [x for x in seq[si:] if x != n]
+                    k_tgt, hold, warned_near, warned_long = 0, 0, False, False
+                    print(f"[operator] target set to btn{n}; order now {seq[si:]}", flush=True)
+                node.wait_until(t_sim_next, t_wall_next)
+                t_sim_next += period
+                t_wall_next += period
+                continue
             ok_t = ev[0] == OP.PRESSED
+            done[tgt] = ev[0]
             reached.append((tgt, ok_t, k_tgt))
             print(f"[operator] btn{tgt}: {ev[0].upper()} after {k_tgt} steps ({k_tgt / args.rate:.1f} s), "
                   f"distance {1000 * dist:.0f} mm", flush=True)
@@ -277,8 +324,12 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
         node.wait_until(t_sim_next, t_wall_next)
         t_sim_next += period
         t_wall_next += period
+    node.send_zero()
+    publish_status(state="ended", seq=[int(x) for x in seq], done={str(t): r for t, r in done.items()},
+                   result=[[int(t), bool(o), int(n)] for t, o, n in reached])
     if hasattr(node, "n_deadband"):
         print(f"[bridge] commands in the driver dead band: {node.n_deadband}/{k + 1} steps")
+        print(f"[bridge] steps with a joint held at its limit margin: {node.n_limit}/{k + 1}")
     if len(seq) > 1 or reached:
         print(f"[supervisor] result: {sum(1 for _, ok_t, _ in reached if ok_t)}/{len(seq)} targets "
               f"{'pressed (operator)' if op else 'reached'}: "
@@ -295,6 +346,11 @@ def parse_args():
     ap.add_argument("--twist-map", choices=["ref", "static"], default="ref",
                     help="[p8f/ps] action -> twist: training plant from the measured state (ref) or "
                          "the static 6x6 gain matrix (static)")
+    ap.add_argument("--gripper-obs", choices=["plant", "median"], default="plant",
+                    help="[ref] gripper observation: the plant's virtual gripper (plant) or constant medians")
+    ap.add_argument("--ref-vel", choices=["internal", "measured"], default="internal",
+                    help="[ref] plant step starts from its own previous velocity (internal) or the measured "
+                         "qd (measured, counts the hardware lag twice; 25.11)")
     # ---- loop and targets
     ap.add_argument("--steps", type=int, default=200)
     ap.add_argument("--rate", type=float, default=None, help="loop rate [Hz]; default = training rate of the scene")
@@ -309,6 +365,9 @@ def parse_args():
     ap.add_argument("--operator", action="store_true",
                     help="[sequence] the OPERATOR switches targets (Enter = pressed, n = skipped, q = stop); "
                          "distance and step limit only warn (docs 6.63)")
+    ap.add_argument("--operator-topic", action="store_true",
+                    help="[sequence] like --operator, commands from /rl_supervisor/cmd (supervisor GUI); "
+                         "state on /rl_supervisor/status")
     ap.add_argument("--press-topic", default=None,
                     help="[sequence] std_msgs/Int32 press events (button index) switch targets, e.g. /estop_pressed")
     ap.add_argument("--log-csv", default=None)
@@ -319,7 +378,10 @@ def parse_args():
     ap.add_argument("--board", default="nominal",
                     help="nominal | aruco | webots (world truth + TF odom) | x,y,z[,rx,ry,rz] in the base frame")
     ap.add_argument("--world", default=WORLD_FILE, help="[--board webots] .wbt file")
-    ap.add_argument("--aruco-frames", type=int, default=20, help="[--board aruco] frames to average")
+    ap.add_argument("--aruco-frames", type=int, default=20, help="[--board aruco|caps] frames to average")
+    ap.add_argument("--board-prior", default=None,
+                    help="[--board caps] approximate pose x,y,z[,rx,ry,rz] (tape measure); default: "
+                         "--base-height stand-off rule, else nominal")
     ap.add_argument("--cam-extrinsic", default="webots", choices=["webots"],
                     help="[--board aruco] camera extrinsic in the flange frame; hardware: ADD "
                          "from the Kinova Vision module calibration")
@@ -342,13 +404,18 @@ def parse_args():
     ap.add_argument("--wall-brake", type=float, default=0.25,
                     help="virtual wall: braking time [s]; after the step test ~2.5*(L+tau)")
     ap.add_argument("--no-wall", action="store_true", help="disable the virtual wall (NOT in the in-air test)")
+    ap.add_argument("--arena-wall-right", type=float, default=0.45,
+                    help="arena wall to the right of the centre button [m] (RoboCup arena 0.45); the grip point is "
+                         "kept --arena-margin inside it ALWAYS, also with --no-wall; 0 = off")
+    ap.add_argument("--arena-margin", type=float, default=0.15,
+                    help="[m] grip point to arena wall; wrist/camera reach ~8 cm beyond the grip point")
     # ---- kortex
     ap.add_argument("--tool-tcp-z", type=float, default=GRIP_OFFSET,
                     help="[kortex] Kinova Web App tool TCP offset along flange Z [m]")
     ap.add_argument("--no-send", action="store_true",
                     help="[labpy] compute obs/actions, publish nothing (no motion, no /goto_position)")
     ap.add_argument("--retreat", type=float, default=None,
-                    help="[labpy] after the loop back away from the board by this many metres (default 0.08)")
+                    help="[labpy] after the loop back away from the board by this many metres (default off)")
     ap.add_argument("--no-switch", action="store_true",
                     help="[kortex] do not switch controllers (JTC for homing, twist for driving)")
     # ---- step test
@@ -390,7 +457,10 @@ def main():
     if abs(args.rate - core.rate) > 1e-6:
         print(f"[bridge] WARNING: loop {args.rate:.3f} Hz, training {core.rate:.3f} Hz")
     if "cfg" in scene and args.twist_map == "ref":
-        to_twist = RefTwist(RefPlant(scene), speed_scale=args.speed_scale)
+        plant = RefPlant(scene)
+        plant.vel_mode = args.ref_vel
+        to_twist = RefTwist(plant, speed_scale=args.speed_scale)
+        print(f"[bridge] RefPlant velocity: {args.ref_vel}")
         print(f"[bridge] action -> twist: training plant from the measured state (EMA, OSC, caps "
               f"{core.twist_caps}); grip point {core.grip_offset:.4f} m from the flange")
     elif "twist_gain" in scene:
@@ -422,6 +492,8 @@ def main():
         bl, yaw = truth.stand_pose_world(nom_p)
         print(f"[webots] training stand-off: base_link world {np.round(bl[:2], 3)}, "
               f"yaw {np.degrees(yaw):.1f} deg  (in odom: {np.round([-(bl[0] - truth.spot_p0[0]), -(bl[1] - truth.spot_p0[1])], 3)}, yaw 0)")
+    elif args.board == "caps":
+        print("[caps] board measured from the red caps before homing: arm still, caps in view")
     else:
         btn, _ = core.buttons_base(board_p, board_R)
         print(f"[bridge] board in the base frame: centre {np.round(board_p, 4)}; target btn{args.target} "
@@ -435,6 +507,23 @@ def main():
             node.get_logger().error("no /joint_states" + ("" if getattr(node, "fk_only", False) else
                                     f" or TF {node.prof['base']}->{node.prof['flange']}"))
             return 1
+        # ---- 1b. board from the caps: before homing, rl_start does not see the board
+        if args.board == "caps":
+            if args.board_prior:
+                prior = parse_board(args.board_prior, core)
+            elif args.base_height is not None:
+                prior = core.posture_board_pose(args.base_height)
+            else:
+                prior = core.nominal_board_pose()
+            bp, bR, rap = measure_caps(node, core, prior, frames=args.aruco_frames)
+            if bp is None:
+                node.get_logger().error(f"[caps] {rap}"); return 1
+            print(f"[caps] {rap}\n[caps] board in the base frame: centre {np.round(bp, 4)} "
+                  f"(prior {np.round(prior[0], 4)}; difference {np.round(1000 * (bp - prior[0]), 0)} mm), "
+                  f"normal {np.round(bR[:, 0], 3)}")
+            board_p, board_R = bp, bR
+            node.drop_camera()
+
         # ---- 2. homing
         if not node.prepare_homing():
             return 1
@@ -537,6 +626,12 @@ def main():
             wall = wall_for(core, board_p, board_R, x_wall=args.wall_x, t_brake=args.wall_brake)
             print(f"[wall] grip point no deeper than {1000 * -args.wall_x:.0f} mm before the board back "
                   f"plate; box +-{1000 * wall.half:.0f} mm; no limit on the Spot side (the body is physical)")
+        if args.arena_wall_right > 0:
+            side = VirtualWall(board_p, board_R, x_wall=np.inf, half_width=10.0, hard_margin=0.03,
+                               t_brake=args.wall_brake, y_min=-(args.arena_wall_right - args.arena_margin))
+            print(f"[arena] grip point kept {100 * (args.arena_wall_right - args.arena_margin):.0f} cm right of the "
+                  f"centre button at most (wall {100 * args.arena_wall_right:.0f} cm)")
+            wall = side if wall is None else _Chain(wall, side)
         period = 1.0 / args.rate
 
         def now():
@@ -545,8 +640,13 @@ def main():
         # ---- 6. loop
         if args.step_test:
             return run_step_test(node, core, args, wall, now, period, unw)
+        if getattr(to_twist, "needs_state", False):
+            # warm-up: the first RefPlant step took 214 ms on 19.11 (> the driver's 0.2 s timeout)
+            to_twist.step(np.zeros(6), unw(node.q), np.zeros(6))
+            to_twist.reset()
         rc = run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_now, unw, period)
-        dist = args.retreat if args.retreat is not None else (0.08 if args.backend == "labpy" else 0.0)
+        # off by default: backing away from the board moves toward Spot and its camera
+        dist = args.retreat if args.retreat is not None else 0.0
         if dist > 0 and getattr(node, "send", False):
             retreat(node, core, board_R, unw, period, dist)
         return rc

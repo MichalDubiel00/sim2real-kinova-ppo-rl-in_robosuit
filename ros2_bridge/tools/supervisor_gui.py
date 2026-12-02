@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""
+Supervisor GUI for hardware runs with the lab driver (docs 6.84).
+
+Wrist camera, bridge state, target switching (pressed / skipped / pick a target), STOP,
+saved poses along the route, gripper. The bridge runs as a child process (conda Python) with
+--operator-topic; this window uses the system Python (PyQt5 + ROS Humble):
+
+  source /opt/ros/humble/setup.bash
+  /usr/bin/python3 ros2_bridge/tools/supervisor_gui.py
+
+Keys: Space = pressed, N = skipped, Esc = STOP. STOP ends the bridge loop with a zero twist;
+it is not an emergency stop.
+"""
+
+import json
+import os
+import signal
+import sys
+import time
+
+import numpy as np
+import rclpy
+from rclpy.action import ActionClient
+from rclpy.node import Node
+from sensor_msgs.msg import Image, JointState
+from std_msgs.msg import Bool, String
+from PyQt5 import QtCore, QtGui, QtWidgets
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from robots.labpy import POSES_DEG, ROUTE, pose_error_deg   # noqa: E402
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+CONDA_PY = os.path.expanduser("~/miniconda3/envs/robosuite/bin/python")
+JOINTS = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"]
+# legs whose sweep passes ~3.5 cm from the centre cap at the trained stand-off (docs 6.82)
+TIGHT_LEGS = {("rl_via", "rl_start"), ("rl_start", "rl_via")}
+N_BTN = 5
+
+
+class RosSide(Node):
+    def __init__(self):
+        super().__init__("rl_supervisor_gui")
+        self.q = None
+        self.image = None
+        self.status = None
+        self.goto_result = None
+        self.create_subscription(JointState, "/joint_states", self._js, 10)
+        self.create_subscription(Image, "/kinova_color", self._img, 1)
+        self.create_subscription(String, "/rl_supervisor/status", self._st, 10)
+        self.create_subscription(Bool, "/goto_position/result", lambda m: setattr(self, "goto_result", m.data), 1)
+        self.cmd_pub = self.create_publisher(String, "/rl_supervisor/cmd", 10)
+        self.goto_pub = self.create_publisher(String, "/goto_position", 1)
+        self.grip = None
+        try:
+            from control_msgs.action import GripperCommand
+            self.GripperCommand = GripperCommand
+            self.grip = ActionClient(self, GripperCommand, "/robotiq_gripper_controller/gripper_cmd")
+        except ImportError:
+            pass
+
+    def _js(self, m):
+        try:
+            idx = [list(m.name).index(j) for j in JOINTS]
+        except ValueError:
+            return
+        self.q = np.array([m.position[i] for i in idx])
+
+    def _img(self, m):
+        self.image = m
+
+    def _st(self, m):
+        try:
+            self.status = json.loads(m.data)
+        except ValueError:
+            pass
+
+    def cmd(self, text):
+        self.cmd_pub.publish(String(data=text))
+
+    def goto(self, name):
+        self.goto_result = None
+        self.goto_pub.publish(String(data=name))
+
+    def gripper(self, pos):
+        if self.grip is None or not self.grip.server_is_ready():
+            return False
+        g = self.GripperCommand.Goal()
+        g.command.position = float(pos)
+        g.command.max_effort = 50.0
+        self.grip.send_goal_async(g)
+        return True
+
+
+def to_qimage(m):
+    """sensor_msgs/Image (rgb8, bgr8, rgba8, bgra8, mono8) -> QImage (copy)."""
+    enc = m.encoding.lower()
+    ch = {"rgb8": 3, "bgr8": 3, "rgba8": 4, "bgra8": 4, "mono8": 1}.get(enc)
+    if ch is None:
+        return None
+    a = np.frombuffer(m.data, dtype=np.uint8).reshape(m.height, m.step)[:, :m.width * ch]
+    a = a.reshape(m.height, m.width, ch)
+    if enc.startswith("bgr"):
+        a = a[..., [2, 1, 0] + ([3] if ch == 4 else [])]
+    a = np.ascontiguousarray(a[..., :3] if ch == 4 else a)
+    fmt = QtGui.QImage.Format_Grayscale8 if ch == 1 else QtGui.QImage.Format_RGB888
+    return QtGui.QImage(a.data, m.width, m.height, a.strides[0], fmt).copy()
+
+
+class Window(QtWidgets.QWidget):
+    def __init__(self, ros):
+        super().__init__()
+        self.ros = ros
+        self.proc = None
+        self.meas = None
+        self.goto_target = None
+        self.goto_t0 = 0.0
+        self.setWindowTitle("RL supervisor")
+        self._build()
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(40)
+        for key, fn in (("Space", self.pressed), ("N", self.skipped), ("Escape", self.stop)):
+            QtWidgets.QShortcut(QtGui.QKeySequence(key), self, activated=fn)
+
+    # ---------------------------------------------------------- layout --
+    def _build(self):
+        root = QtWidgets.QHBoxLayout(self)
+        self.cam = QtWidgets.QLabel("no image on /kinova_color")
+        self.cam.setMinimumSize(640, 480)
+        self.cam.setAlignment(QtCore.Qt.AlignCenter)
+        self.cam.setStyleSheet("background:#111; color:#aaa")
+        root.addWidget(self.cam, 3)
+        side = QtWidgets.QVBoxLayout()
+        root.addLayout(side, 2)
+
+        # bridge parameters
+        g = QtWidgets.QGroupBox("Bridge")
+        f = QtWidgets.QFormLayout(g)
+        self.scene = QtWidgets.QComboBox()
+        self.scene.addItems(["p85b", "p85s", "p85", "ps"])
+        self.board = QtWidgets.QLineEdit("0.81,-0.03,0.46")
+        self.seq = QtWidgets.QLineEdit("0,1,2,3,4")
+        self.wallx = QtWidgets.QLineEdit("-0.015")
+        self.steps = QtWidgets.QSpinBox()
+        self.steps.setRange(10, 20000)
+        self.steps.setValue(2400)
+        self.nosend = QtWidgets.QCheckBox("--no-send (compute only)")
+        self.csv = QtWidgets.QLineEdit("")
+        self.csv.setPlaceholderText("logs/hw/<date>/run.csv (optional)")
+        f.addRow("scene", self.scene)
+        hb = QtWidgets.QHBoxLayout()
+        hb.addWidget(self.board, 1)
+        self.b_meas = QtWidgets.QPushButton("Measure (caps)")
+        self.b_meas.setToolTip("cap_probe.py from the current arm pose, field = prior; caps must be in view\n"
+                               "(lying Spot: Home, then ~25 cm back; not from rl_start)")
+        self.b_meas.clicked.connect(self.measure_board)
+        hb.addWidget(self.b_meas)
+        f.addRow("board x,y,z[,rx,ry,rz]", hb)
+        f.addRow("sequence", self.seq)
+        f.addRow("wall x [m]", self.wallx)
+        f.addRow("steps", self.steps)
+        f.addRow("", self.nosend)
+        f.addRow("csv", self.csv)
+        hb = QtWidgets.QHBoxLayout()
+        self.b_start = QtWidgets.QPushButton("Start bridge")
+        self.b_start.clicked.connect(self.start_bridge)
+        self.b_stop = QtWidgets.QPushButton("STOP (Esc)")
+        self.b_stop.setStyleSheet("background:#c62828; color:white; font-weight:bold")
+        self.b_stop.clicked.connect(self.stop)
+        hb.addWidget(self.b_start)
+        hb.addWidget(self.b_stop)
+        f.addRow(hb)
+        side.addWidget(g)
+
+        # supervisor
+        g = QtWidgets.QGroupBox("Supervisor")
+        v = QtWidgets.QVBoxLayout(g)
+        self.state = QtWidgets.QLabel("bridge not running")
+        self.state.setStyleSheet("font-family:monospace")
+        v.addWidget(self.state)
+        hb = QtWidgets.QHBoxLayout()
+        self.b_btn = []
+        for i in range(N_BTN):
+            b = QtWidgets.QPushButton(f"btn{i}")
+            b.setToolTip("click: make this the current target")
+            b.clicked.connect(lambda _, i=i: self.ros.cmd(f"target {i}"))
+            hb.addWidget(b)
+            self.b_btn.append(b)
+        v.addLayout(hb)
+        hb = QtWidgets.QHBoxLayout()
+        b = QtWidgets.QPushButton("PRESSED (Space)")
+        b.setStyleSheet("background:#2e7d32; color:white; font-weight:bold; padding:10px")
+        b.clicked.connect(self.pressed)
+        hb.addWidget(b)
+        b = QtWidgets.QPushButton("Skip (N)")
+        b.clicked.connect(self.skipped)
+        hb.addWidget(b)
+        v.addLayout(hb)
+        side.addWidget(g)
+
+        # poses and gripper
+        g = QtWidgets.QGroupBox("Saved poses / gripper")
+        v = QtWidgets.QVBoxLayout(g)
+        self.pose = QtWidgets.QLabel("pose: no /joint_states")
+        v.addWidget(self.pose)
+        hb = QtWidgets.QHBoxLayout()
+        self.b_pose = {}
+        for n in ROUTE:
+            b = QtWidgets.QPushButton(n)
+            b.clicked.connect(lambda _, n=n: self.goto(n))
+            hb.addWidget(b)
+            self.b_pose[n] = b
+        v.addLayout(hb)
+        hb = QtWidgets.QHBoxLayout()
+        b = QtWidgets.QPushButton("Close gripper")
+        b.clicked.connect(lambda: self._grip(0.8))
+        hb.addWidget(b)
+        b = QtWidgets.QPushButton("Open gripper")
+        b.clicked.connect(lambda: self._grip(0.0))
+        hb.addWidget(b)
+        v.addLayout(hb)
+        side.addWidget(g)
+
+        self.log = QtWidgets.QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(2000)
+        self.log.setStyleSheet("font-family:monospace; font-size:9pt")
+        side.addWidget(self.log, 1)
+
+    # ---------------------------------------------------------- bridge --
+    def running(self):
+        return self.proc is not None and self.proc.state() != QtCore.QProcess.NotRunning
+
+    def start_bridge(self):
+        if self.running() or (self.meas is not None and self.meas.state() != QtCore.QProcess.NotRunning):
+            return
+        args = ["ros2_bridge/bridge_node.py", "--scene", self.scene.currentText(), "--backend", "labpy",
+                "--board", self.board.text().strip(), "--sequence", self.seq.text().strip(),
+                "--operator-topic", "--wall-x", self.wallx.text().strip(), "--steps", str(self.steps.value())]
+        if self.nosend.isChecked():
+            args.append("--no-send")
+        if self.csv.text().strip():
+            os.makedirs(os.path.dirname(os.path.join(REPO, self.csv.text().strip())) or REPO, exist_ok=True)
+            args += ["--log-csv", self.csv.text().strip()]
+        self.proc = QtCore.QProcess(self)
+        self.proc.setWorkingDirectory(REPO)
+        self.proc.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self._read)
+        self.proc.finished.connect(lambda code, _s: self._say(f"[gui] bridge exited ({code})"))
+        self._say("[gui] " + " ".join([CONDA_PY] + args))
+        self.ros.status = None
+        self.proc.start(CONDA_PY, args)
+
+    def measure_board(self):
+        if self.running() or (self.meas is not None and self.meas.state() != QtCore.QProcess.NotRunning):
+            return
+        day = time.strftime("%Y-%m-%d")
+        os.makedirs(os.path.join(REPO, "logs/hw", day), exist_ok=True)
+        img = f"logs/hw/{day}/caps_{time.strftime('%H%M%S')}.png"
+        args = ["ros2_bridge/tools/cap_probe.py", "--scene", self.scene.currentText(),
+                "--prior", self.board.text().strip(), "--save", img]
+        self.meas = QtCore.QProcess(self)
+        self.meas.setWorkingDirectory(REPO)
+        self.meas.setProcessChannelMode(QtCore.QProcess.MergedChannels)
+        self.meas.finished.connect(self._measured)
+        self._say("[gui] " + " ".join([CONDA_PY] + args))
+        self.b_meas.setEnabled(False)
+        self.meas.start(CONDA_PY, args)
+
+    def _measured(self, code, _status):
+        self.b_meas.setEnabled(True)
+        out = bytes(self.meas.readAllStandardOutput()).decode(errors="replace")
+        board = None
+        for line in out.splitlines():
+            if "robosuite" in line:
+                continue
+            self._say(line)
+            if line.startswith("--board ") and "#" not in line:
+                board = line.split()[1]
+        if code == 0 and board:
+            self.board.setText(board)
+            self._say(f"[gui] board field <- {board} (check the saved image before Start)")
+        else:
+            self._say("[gui] measurement failed: board field unchanged")
+
+    def _read(self):
+        txt = bytes(self.proc.readAllStandardOutput()).decode(errors="replace")
+        for line in txt.rstrip().splitlines():
+            if "robosuite" not in line:
+                self._say(line)
+
+    def stop(self):
+        if self.running():
+            self.ros.cmd("stop")
+            pid = self.proc.processId()
+            # SIGINT if the loop does not end by itself (still homing, etc.): the bridge zeroes on exit
+            QtCore.QTimer.singleShot(1500, lambda: self.running() and os.kill(pid, signal.SIGINT))
+            self._say("[gui] STOP sent")
+
+    def pressed(self):
+        if self.running():
+            self.ros.cmd("pressed")
+
+    def skipped(self):
+        if self.running():
+            self.ros.cmd("skipped")
+
+    # ----------------------------------------------------------- poses --
+    def nearest(self):
+        if self.ros.q is None:
+            return None, None
+        errs = {n: float(pose_error_deg(self.ros.q, n).max()) for n in POSES_DEG}
+        n = min(errs, key=errs.get)
+        return n, errs[n]
+
+    def goto(self, name):
+        if self.running():
+            self._say("[gui] bridge running: no saved-pose moves")
+            return
+        here, err = self.nearest()
+        if here is None:
+            self._say("[gui] no /joint_states")
+            return
+        if err > 3.0:
+            # between poses (after a run: rl_start; after the cap measurement ~40 deg from Home: Home),
+            # straight in joint space
+            ok = {"rl_start"} | ({here} if err <= 45.0 else set())
+            if name not in ok:
+                self._say(f"[gui] arm between poses ({err:.0f} deg from {here}): only {sorted(ok)} allowed")
+                return
+            r = QtWidgets.QMessageBox.question(
+                self, f"Back to {name}", f"The arm is not at a saved pose. {name} is reached by a straight "
+                                         "joint-space move, which may sweep near the board.\nPath clear? "
+                                         "E-stop in hand?")
+            if r != QtWidgets.QMessageBox.Yes:
+                return
+            self.goto_target, self.goto_t0 = name, time.time()
+            self.ros.goto(name)
+            self._say(f"[gui] goto {name} (from between poses, {err:.0f} deg from {here})")
+            return
+        i, j = ROUTE.index(here), ROUTE.index(name)
+        if abs(i - j) != 1:
+            self._say(f"[gui] {here} -> {name} not allowed: route {' -> '.join(ROUTE)}, one leg at a time")
+            return
+        if (here, name) in TIGHT_LEGS:
+            r = QtWidgets.QMessageBox.question(
+                self, "Tight leg", f"{here} -> {name} passes ~3.5 cm from the centre cap.\n"
+                                   "Spot moved back ~5 cm? E-stop in hand?")
+            if r != QtWidgets.QMessageBox.Yes:
+                return
+        self.goto_target, self.goto_t0 = name, time.time()
+        self.ros.goto(name)
+        self._say(f"[gui] goto {name}")
+
+    def _grip(self, pos):
+        if not self.ros.gripper(pos):
+            self._say("[gui] gripper action server not available")
+
+    # ------------------------------------------------------------ tick --
+    def _tick(self):
+        rclpy.spin_once(self.ros, timeout_sec=0.0)
+        m = self.ros.image
+        if m is not None:
+            qi = to_qimage(m)
+            if qi is not None:
+                self.cam.setPixmap(QtGui.QPixmap.fromImage(qi).scaled(
+                    self.cam.size(), QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation))
+            else:
+                self.cam.setText(f"image encoding {m.encoding!r} not supported")
+            self.ros.image = None
+        here, err = self.nearest()
+        if here is not None:
+            self.pose.setText(f"pose: nearest {here} ({err:.1f} deg)" + ("" if err < 3 else "  - between poses"))
+        if self.goto_target and self.ros.goto_result is not None:
+            self._say(f"[gui] goto {self.goto_target}: result {self.ros.goto_result} "
+                      f"after {time.time() - self.goto_t0:.1f} s")
+            self.goto_target = None
+        moving = self.running()
+        for b in self.b_pose.values():
+            b.setEnabled(not moving and self.goto_target is None)
+        self.b_start.setEnabled(not moving)
+        s = self.ros.status
+        if s is None:
+            self.state.setText("bridge running, waiting for state" if moving else "bridge not running")
+            for b in self.b_btn:
+                b.setStyleSheet("")
+            return
+        done = s.get("done", {})
+        cur = s.get("target") if s.get("state") == "running" else None
+        for i, b in enumerate(self.b_btn):
+            r = done.get(str(i))
+            b.setStyleSheet("background:#2e7d32;color:white" if r == "pressed" else
+                            "background:#757575;color:white" if r == "skipped" else
+                            "background:#f9a825;font-weight:bold" if i == cur else "")
+        if s.get("state") == "running":
+            self.state.setText(f"step {s['step']:5d}  target btn{s['target']}  ({s['k_tgt']} st.)\n"
+                               f"dist {1000 * s['dist']:5.0f} mm  align {s['align']:5.1f} deg\n"
+                               f"|v| {s['v']:.3f} m/s  |w| {s['w']:.3f} rad/s  js {s['age_ms']:.0f} ms\n"
+                               f"{s.get('flags', '')}")
+        else:
+            res = ", ".join(f"btn{t} {'OK' if o else '--'}" for t, o, _ in s.get("result", []))
+            self.state.setText(f"ended: {res or 'no targets finished'}")
+
+    def _say(self, text):
+        self.log.appendPlainText(text)
+
+    def closeEvent(self, e):
+        if self.running():
+            self.stop()
+            self.proc.waitForFinished(3000)
+        e.accept()
+
+
+def main():
+    rclpy.init()
+    ros = RosSide()
+    app = QtWidgets.QApplication(sys.argv)
+    w = Window(ros)
+    w.resize(1280, 760)
+    w.show()
+    rc = app.exec_()
+    ros.destroy_node()
+    rclpy.shutdown()
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

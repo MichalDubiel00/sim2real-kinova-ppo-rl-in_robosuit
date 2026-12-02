@@ -21,11 +21,13 @@ import numpy as np
 
 class VirtualWall:
     def __init__(self, board_p, board_R, x_wall=-0.015, half_width=0.50, x_min=-np.inf,
-                 hard_margin=0.02, t_brake=0.25):
+                 hard_margin=0.02, t_brake=0.25, y_min=None):
         self.p = np.asarray(board_p, dtype=np.float64)
         self.R = np.asarray(board_R, dtype=np.float64)          # columns = board axes in base
         self.x_wall = float(x_wall)
         self.half = float(half_width)
+        # right-hand limit (board frame y, negative = robot's right); None = symmetric half_width
+        self.y_min = -self.half if y_min is None else float(y_min)
         self.x_min = float(x_min)
         self.hard = float(hard_margin)
         self.t_brake = float(t_brake)
@@ -39,7 +41,8 @@ class VirtualWall:
         x, y, z = self.to_board(p_base)
         worst, which = 0.0, ""
         for d, name in ((x - self.x_wall, "wall"), (self.x_min - x, "back"),
-                        (abs(y) - self.half, "side"), (abs(z) - self.half, "top/bottom")):
+                        (y - self.half, "left side"), (self.y_min - y, "right side"),
+                        (abs(z) - self.half, "top/bottom")):
             if d > worst:
                 worst, which = d, name
         return worst, which
@@ -61,9 +64,10 @@ class VirtualWall:
             return comp
         out[0] = brake(out[0], self.x_wall - x)
         out[0] = -brake(-out[0], x - self.x_min)
-        for i, c in ((1, y), (2, z)):
-            out[i] = brake(out[i], self.half - c)
-            out[i] = -brake(-out[i], c + self.half)
+        out[1] = brake(out[1], self.half - y)
+        out[1] = -brake(-out[1], y - self.y_min)
+        out[2] = brake(out[2], self.half - z)
+        out[2] = -brake(-out[2], z + self.half)
         self.clipped_steps += int(clipped)
         over, which = self.violation(p_base)
         stop = over > self.hard
@@ -118,7 +122,13 @@ def selftest():
         pos = pos + vel * dt
         worst = max(worst, w.to_board(pos)[0] - w.x_wall)
     assert worst < 0.010, worst
-    print(f"safety: 7/7 tests OK (lagged arm: max {1000 * worst:+.1f} mm relative to the wall)")
+    # 8. right-hand arena wall: grip point braked at y_min, leftward motion free
+    w3 = VirtualWall(np.array([0.84, 0.0, 0.02]), R, x_wall=np.inf, y_min=-0.30)
+    v, _, _ = w3.filter([0.6, -0.29, 0.02], [0.0, -0.2, 0.0])
+    assert abs(v[1] - (-0.01 / 0.25)) < 1e-9
+    v, _, _ = w3.filter([0.6, -0.29, 0.02], [0.0, 0.2, 0.0])
+    assert v[1] == 0.2
+    print(f"safety: 8/8 tests OK (lagged arm: max {1000 * worst:+.1f} mm relative to the wall)")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,8 @@ Joint poses on the Gen3 through the Kortex API, without the Steam Deck (run on m
                              slow (--speed deg/s of the largest joint), asks for confirmation
     goto NAME                run a saved action (same as the lab's /goto_position)
     save NAME A1 .. A6       save a REACH_JOINT_ANGLES action; refuses an existing name
+    intrinsics               read-only: vision module colour/depth intrinsics (factory) and the
+                             current sensor settings, to compare with camera_info
 
 Ctrl+C during a move sends Stop(). Keep the E-stop in reach. Opens its own session next to the
 lab driver; does not change servoing mode, limits or admittance.
@@ -119,9 +121,46 @@ def check_servoing(base):
                          "would fail; not changing it (lab driver/trajectory in use?)")
 
 
+def print_intrinsics(router):
+    """Read-only: factory intrinsics of the vision module for each sensor and resolution."""
+    from kortex_api.autogen.client_stubs.DeviceManagerClientRpc import DeviceManagerClient
+    from kortex_api.autogen.client_stubs.VisionConfigClientRpc import VisionConfigClient
+    from kortex_api.autogen.messages import DeviceConfig_pb2, VisionConfig_pb2 as V
+    dev = [h.device_identifier for h in DeviceManagerClient(router).ReadAllDevices().device_handle
+           if h.device_type == DeviceConfig_pb2.VISION]
+    if not dev:
+        raise SystemExit("no vision device")
+    vc = VisionConfigClient(router)
+    for sensor in (V.SENSOR_COLOR, V.SENSOR_DEPTH):
+        sid = V.SensorIdentifier(sensor=sensor)
+        name = V.Sensor.Name(sensor)
+        try:
+            st = vc.GetSensorSettings(sid, dev[0])
+            print(f"{name}: current {V.Resolution.Name(st.resolution)}, {st.frame_rate} fps")
+        except Exception as e:                        # noqa: BLE001
+            print(f"{name}: settings unavailable ({e})")
+        try:
+            k = vc.GetIntrinsicParameters(sid, dev[0])
+            print(f"  current: {V.Resolution.Name(k.resolution)} fx {k.focal_length_x:.2f} fy {k.focal_length_y:.2f} "
+                  f"cx {k.principal_point_x:.2f} cy {k.principal_point_y:.2f} dist "
+                  f"k1 {k.distortion_coeffs.k1:.4f} k2 {k.distortion_coeffs.k2:.4f} k3 {k.distortion_coeffs.k3:.4f} "
+                  f"p1 {k.distortion_coeffs.p1:.4f} p2 {k.distortion_coeffs.p2:.4f}")
+        except Exception as e:                        # noqa: BLE001
+            print(f"  current intrinsics unavailable ({e})")
+        for res in V.Resolution.values():
+            if res == 0:
+                continue
+            try:
+                k = vc.GetIntrinsicParametersProfile(V.IntrinsicProfileIdentifier(sensor=sensor, resolution=res), dev[0])
+            except Exception:                         # noqa: BLE001
+                continue                              # resolution not supported by this sensor
+            print(f"  profile {V.Resolution.Name(res)}: fx {k.focal_length_x:.2f} fy {k.focal_length_y:.2f} "
+                  f"cx {k.principal_point_x:.2f} cy {k.principal_point_y:.2f}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["read", "list", "goto-angles", "goto", "save"])
+    ap.add_argument("cmd", choices=["read", "list", "goto-angles", "goto", "save", "intrinsics"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--ip", default="192.168.50.9")
     ap.add_argument("--user", default="admin")
@@ -190,6 +229,8 @@ def main():
                 raise SystemExit(f"action '{name}' exists; not overwriting")
             base.CreateAction(make_action(name, target))
             print(f"saved '{name}':", [round(v % 360, 1) for v in target])
+        elif a.cmd == "intrinsics":
+            print_intrinsics(router)
     finally:
         sess.CloseSession()
         router.SetActivationStatus(False)

@@ -418,6 +418,105 @@ lab /joint_states (j1/j4/j6 in [0, 2pi), velocities present)
   19.5 cm). Lying down in place at 0.93 m puts the board centre 1.03 m from the base, outside
   PS's training distribution (0.93 m).
 
+### 8.2 PH85 failed; arm P85 (2F-85 from rl_start)
+
+- **PH85** (2F-85 and Home start at once, +16M from PS): eval episode length stayed at the
+  2000-step horizon throughout, eval reward -13.4 -> -3.9. Home requires a ~180 deg wrist flip and a
+  pass under the board next to Spot that PS never performed (PS zero-shot from Home: 0-5/20
+  presses per cap vs 13-16/20 from rl_start with the same gripper). Fine-tuning hyperparameters
+  (lr 3e-5, target_kl 0.03) stopped 430/980 updates after the first epoch: adequate for
+  correcting a working policy, not for learning a new manoeuvre. Lesson: change one factor per
+  fine-tuning run; leave transfer motions to saved arm actions.
+- **P85**: PS +8M with only the gripper changed, start rl_start reached by saved actions.
+- **P85B** (PL 6.83): P85 158.62M +8M in a scene corrected after the 25.11 lab session: constant
+  gripper observation (closed, zero velocity, as on hardware), joint ranges narrowed by the
+  bridge's 1.5 deg guard, base height from 0.18 m. Final 166.62M, n=100, d=0, rl_start:
+  99/100, 100/100, 99/100 at base heights 0.20/0.40/0.62 m; time to success 208/170/164 steps;
+  board-contact steps/ep 1.5/0.3/0.6; Spot-contact episodes 1/0/1. Pre-registered criterion met
+  at every point. Hardware model: models/arm_p85b.zip.
+- **P85B bridge on the physics mock** (PL 6.86): mock fixed first (wrist drifted 15.6 deg at
+  rl_start: windup-limited PD with diagonal inertia only; added a capped integral term). Offline:
+  bridge observation identical to the env's (no component > 1e-3), and the bridge loop with an
+  ideal contact plant presses 5/5. Mock with hardware lag, 12 runs: 8/12 complete, 51/60 presses
+  (85 %), completion 33-88 s; failures at the top-left cap near the elbow singularity and three
+  virtual-wall stops after losing orientation. Sim reference at d=1: 100/100, 267 steps, so the
+  delay alone does not explain the gap. Also: in sim the corner caps are pressed at 48-64 deg
+  with the side of the fingers; a real latching E-stop may not actuate that way.
+
+### 8.3 Board pose from the red caps (PL 6.85)
+
+- Chain T_base_board = T_base_flange (training FK) * T_flange_cam (Kortex URDF) * T_cam_board
+  (PnP on the five cap tops, known 3D layout; centre cap 6.3 cm proud of the corner plane, so
+  the points are non-coplanar). HSV red mask (two hue bands), round blobs, border-touching blobs
+  dropped, association by projecting a tape-measured prior (120 px gate), one-outlier rejection
+  at 4 px, mean of 20 frames. Colour + camera_info only; depth is a cross-check.
+- Extrinsic validated by FK: URDF end_effector_link vs training flange agree to 0.1 mm, rotated
+  +90 deg about Z, the same matrix as R_FLANGE_TOOL fitted independently from twists (PL 6.80).
+- Viewing pose matters: with a lying Spot the board is out of view at rl_start (camera 0.42 m
+  below it) and too close at Home; Home moved 0.25 m back fits all caps in a worst-case 65 deg
+  diagonal FOV. The board pose in the base frame is invariant to arm motion, so measuring before
+  the route is equivalent.
+- Synthetic: 0.4 mm / 0.02 deg with a 39 mm / 3 deg prior error and red distractors. Not yet run on
+  real images (lighting, glare, finger occlusion, dome-centroid bias of a few mm untested).
+
+### 8.4 Arm P85S: straight press (PL 6.87)
+
+- Env option press_align_max_deg: beyond the threshold a cap does not travel inward (jammed
+  mushroom, enforced per physics substep) and a press does not count; a counting gate alone left
+  a loophole through the latch (latches at 6 mm, counts at 5.9 mm).
+- P85B zero-shot under the rule: 65 deg 20/20 (h 0.20, 0.40); 45 deg 8/11, 2/8; 30 and 20 deg 0/7.
+- Run: P85B 166.62M +16M, threshold curriculum 65 -> 20 deg over 10M, then 6M at 20 deg; eval
+  env at 20 deg. Pre-registered criterion as for P85B, in the P85S scene at 20 deg.
+- Press detection by force: read-only Kortex feedback node (tool external wrench, joint
+  torques); the lab driver publishes positions only.
+
+### 8.5 Lab 2026-11-27: board measurement, camera error, first P85B hardware run (PL 6.88)
+
+- P85S: no successes at 20 deg by ~177.6M; training episode length grew from the
+  start of the curriculum (244 steps at 65 deg, 714 at 51 deg, horizon from ~38 deg).
+- Lying Spot, arm base 18.5 cm above the floor. Lab `camera_info` topic is `/kinova_color_camera_info`.
+- Cap detection: prior-free association (all assignments, SQPnP + LM; the cross is 90-deg symmetric,
+  so the fit closest in rotation to the prior wins) after a 10 cm prior error broke the greedy match.
+- Ground truth by fingertip touch (Kortex pose, 2F-85 tips 0.150 m from the flange): centre cap
+  (0.669, 0.010, 0.457) m; board back face (0.827, 0.029, 0.458), 6 deg rotation, residuals 4–15 mm;
+  inside the P85B envelope. Cap spacing by tape (23 / 32 cm) matches the model.
+- Camera with URDF extrinsic and `camera_info` K: centre cap ~8 cm too far, ~6 cm too low. FK
+  agrees with Kortex (1.0 deg, 6 mm). Fit to the touch points: ~4.5 deg + ~2 deg camera rotation
+  and fx ~585 instead of 654; one pose only, not validated, not in code.
+- P85B on hardware (0/5, ~12 s): twist executed faithfully (gain 0.93–0.98, cos 0.99, ~1 step lag),
+  so the mock's twist-path suspicion is refuted. btn0 missed ~4 cm to the side with 27–50 N contact;
+  96 N at the stop with the grip point inside the cap housings — the virtual wall does not cover them.
+- Manual straight press (Steam Deck): latch at a 55–57 N peak (fast press, upper bound); force noise
+  3 N at rest, 5–10 N in free motion. Kortex `tool_external_wrench` is in the BASE frame.
+- Open: possible board/Spot shift of ~4.5 cm after the touch measurement; FK-vs-Kortex 11–24 mm at
+  corner-touch poses; force stop in the bridge; slow and angled presses.
+
+### 8.6 Arm P85A: straight-press feasibility map and adaptive curriculum (PL 6.89)
+
+An IK search (front branch, tilt 0–60 deg in 5 deg steps, azimuth in 45 deg steps, collision-free,
+fingertips on the cap) gives the minimum feasible gripper-axis tilt per cap and base height.
+Up to ~0.45 m every cap can be pressed within 10 deg; with a high base the upper corner caps need
+20–40 deg (btn3/btn4: 15/40 at 0.50, 20/20 at 0.55, 40/25 at 0.60, 40/30 at 0.65). A global 20 deg
+rule was therefore infeasible in part of the episodes, and the fixed 65→20 deg schedule of P85S
+outran the policy. P85A (from arm_p85b 166.62M, +20M budget) adds a per-cap floor (map minimum
++10 deg, interpolated over height) and an adaptive threshold: −2.5 deg after ≥80 % success over 400
+training episodes, +2.5 deg below 30 %. Criterion written before the run: ≥95/100 at base 0.20,
+0.40, 0.62 (n=100, h=2000, d=0, P85A scene), board contact ≤2.0 steps/ep, Spot ≤5/100, time ≤800
+steps; progress rule: threshold ≤45 deg within +6M steps.
+
+P85A outcome: 65→50 deg in 1.3M steps, then 7.5M steps at 50 deg (training success 0.70–0.75), 45 deg at
+178.6M; eval at 20 deg 0/20 (h=2000). The progress rule failed (50 deg at +6M); stopped at 180.62M.
+23 % of PPO updates stopped by `target_kl` in the first epoch (P85S 26 %, P85B 5 %).
+
+### 8.7 Arm P85K: approach-direction shaping (PL 6.90)
+
+P85A + one term: potential-based shaping phi = k·exp(−d/0.10 m)·exp(−max(0, α − α_min,i)/10 deg),
+reward = phi(s′) − phi(s) for the current target, k = 25 (= press bonus). The press gate rewards
+alignment only at a successful press; the potential pays for lining the axis up near the cap and
+leaves the optimal policy unchanged. On P85B at a 45 deg threshold the episode return is dominated
+by the action-rate penalty (~1000–1200 per episode), so k = 10 (Σ 2–5 per episode) was too small.
+Start arm_p85b 166.62M, +20M, criterion and progress rule as P85A.
+
 ## 9. Negative results worth reporting
 
 | hypothesis / intervention | outcome | PL |
@@ -434,6 +533,7 @@ lab /joint_states (j1/j4/j6 in [0, 2pi), velocities present)
 | press detection from force + TCP kinematics / grip geometry | infeasible (32/150 at best) | 5.2, 6.61 |
 | virtual wall with a real board | fails pre-registered criterion 3x | 6.62 |
 | Webots closed loop as a success benchmark | cannot measure success | 6.58-6.60 |
+| fine-tuning a new start pose and gripper at once (PH85) | no completed episodes in 16M | 6.81 |
 
 ## 10. Methodological lessons (protocol rules adopted)
 

@@ -5,6 +5,7 @@ PPO training for ButtonBoard-v0.
 """
 
 import argparse
+import json
 import os
 import sys
 import yaml
@@ -102,6 +103,14 @@ class RobosuiteGymWrapper(gym.Env):
 
     def get_action_rate_cost(self):
         return float(self._env.action_rate_cost)
+
+    # Straight-press threshold curriculum (docs 6.87), same rule.
+    def set_press_align_max_deg(self, v):
+        self._env.set_press_align_max_deg(v)
+        return self.get_press_align_max_deg()
+
+    def get_press_align_max_deg(self):
+        return self._env.get_press_align_max_deg()
 
     def close(self):
         self._env.close()
@@ -224,6 +233,104 @@ class ActionRateCostCurriculum(BaseCallback):
 
     def _on_step(self) -> bool:
         return True
+
+
+class PressAlignCurriculum(BaseCallback):
+    """Linear tightening of the straight-press threshold (docs 6.87): P85B pressed corner caps
+    at 48-64 deg; a threshold that starts above that keeps its presses valid, then narrows."""
+
+    def __init__(self, start, end, anneal_steps, origin=None, verbose=0):
+        super().__init__(verbose)
+        self.start, self.end = float(start), float(end)
+        self.anneal_steps = int(anneal_steps)
+        self.origin = None if origin is None else int(origin)
+        self.t0 = None
+        self.current = None
+
+    def _value(self):
+        frac = min(1.0, max(0.0, (self.num_timesteps - self.t0) / max(1, self.anneal_steps)))
+        return self.start + frac * (self.end - self.start), frac
+
+    def _apply(self, v):
+        env = self.training_env
+        env.env_method("set_press_align_max_deg", float(v))
+        for g in env.env_method("get_press_align_max_deg"):
+            if g is None or abs(float(g) - v) > 1e-9:
+                raise RuntimeError(f"press-align curriculum did NOT reach the env: set {v}, read back {g}")
+        self.current = float(v)
+
+    def _on_training_start(self) -> None:
+        self.t0 = self.origin if self.origin is not None else self.num_timesteps
+        v, frac = self._value()
+        self._apply(v)
+        print(f"[press-align curriculum] start: step {self.num_timesteps}, origin {self.t0}, "
+              f"frac {frac:.4f}, threshold {v:.2f} deg, target {self.end:.2f} deg")
+
+    def _on_rollout_end(self) -> None:
+        v, frac = self._value()
+        if self.current is None or abs(v - self.current) > 1e-9:
+            self._apply(v)
+        self.logger.record("curriculum/press_align_max_deg", float(v))
+
+    def _on_step(self) -> bool:
+        return True
+
+
+class PressAlignAdaptive(BaseCallback):
+    """Straight-press threshold that steps down only when the policy keeps up (docs 6.89):
+    after `window` finished training episodes at the current threshold, success rate
+    (episode ended before the horizon) >= `advance` lowers it by `step`; < `back_off`
+    raises it by `step` (never above start). State is saved to `state_path` for --resume."""
+
+    def __init__(self, start, end, step, window, advance, back_off, horizon, state_path, verbose=0):
+        super().__init__(verbose)
+        self.start, self.end, self.step = float(start), float(end), float(step)
+        self.window, self.advance, self.back_off = int(window), float(advance), float(back_off)
+        self.horizon, self.state_path = int(horizon), state_path
+        self.current, self.results = None, []
+
+    def _apply(self, v):
+        env = self.training_env
+        env.env_method("set_press_align_max_deg", float(v))
+        for g in env.env_method("get_press_align_max_deg"):
+            if g is None or abs(float(g) - v) > 1e-9:
+                raise RuntimeError(f"press-align curriculum did NOT reach the env: set {v}, read back {g}")
+        self.current = float(v)
+        os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
+        with open(self.state_path, "w") as f:
+            json.dump({"press_align_max_deg": self.current, "step": int(self.num_timesteps)}, f)
+
+    def _on_training_start(self) -> None:
+        v = self.start
+        if os.path.exists(self.state_path):
+            with open(self.state_path) as f:
+                v = float(json.load(f)["press_align_max_deg"])
+        self._apply(v)
+        print(f"[press-align adaptive] start: step {self.num_timesteps}, threshold {v:.2f} deg, "
+              f"target {self.end:.2f}, step {self.step}, window {self.window}, advance >= {self.advance}")
+
+    def _on_step(self) -> bool:
+        for info in self.locals.get("infos", []):
+            ep = info.get("episode")
+            if ep is not None:
+                self.results.append(float(ep["l"] < self.horizon))
+        if len(self.results) >= self.window:
+            rate = float(np.mean(self.results))
+            self.results = []
+            self.logger.record("curriculum/press_align_success", rate)
+            v = self.current
+            if rate >= self.advance and v > self.end:
+                v = max(self.end, v - self.step)
+            elif rate < self.back_off and v < self.start:
+                v = min(self.start, v + self.step)
+            if v != self.current:
+                print(f"[press-align adaptive] step {self.num_timesteps}: success {rate:.2f} -> "
+                      f"threshold {self.current:.2f} -> {v:.2f} deg")
+                self._apply(v)
+        return True
+
+    def _on_rollout_end(self) -> None:
+        self.logger.record("curriculum/press_align_max_deg", float(self.current))
 
 
 class EstopForceCurriculum(BaseCallback):
@@ -362,10 +469,18 @@ def env_kwargs_from_cfg(cfg):
         # Curriculum/reward version (defaults = v2.3). force_gripper_closed: false
         # reproduces the original 7DOF v4 scratch.
         force_gripper_closed=cfg.get("force_gripper_closed", True),
+        gripper_obs_const=cfg.get("gripper_obs_const"),
+        joint_range_margin_deg=cfg.get("joint_range_margin_deg", 0.0),
         finger_press_gate=cfg.get("finger_press_gate", True),
+        # Straight press (docs 6.87); the curriculum overrides it in training envs.
+        press_align_max_deg=cfg.get("press_align_max_deg"),
+        press_align_floor_deg=cfg.get("press_align_floor_deg"),
         finger_misuse_cost=cfg.get("finger_misuse_cost", 0.0),
         contact_speed_cost=cfg.get("contact_speed_cost", 0.0),
         dense_align_coef=cfg.get("dense_align_coef", 0.05),
+        approach_dir_k=cfg.get("approach_dir_k", 0.0),
+        approach_dir_range=cfg.get("approach_dir_range", 0.10),
+        approach_dir_tol_deg=cfg.get("approach_dir_tol_deg", 10.0),
         collision_cost=cfg.get("collision_cost", 5.0),
         action_rate_cost=cfg.get("action_rate_cost", 0.02),
         depress_shaping_k=cfg.get("depress_shaping_k", 0.0),
@@ -444,6 +559,8 @@ def main():
             "ent_coef": cfg.get("ent_coef", 0.005),
             "n_epochs": cfg.get("n_epochs", 10),
             "target_kl": cfg.get("target_kl", None),
+            # rollout length per env: keep n_steps * n_envs when n_envs changes on resume
+            "n_steps": cfg.get("n_steps", 2048),
         }
         model = PPO.load(args.resume, env=vec_env, tensorboard_log=tb_log,
                          custom_objects=overrides)
@@ -492,6 +609,21 @@ def main():
             cfg["button_estop_profile_start"], cfg["button_estop_profile"],
             cfg.get("button_estop_anneal_steps", 1_000_000),
             origin=cfg.get("button_estop_anneal_origin")))
+    if cfg.get("press_align_adaptive") is not None:
+        a = cfg["press_align_adaptive"]
+        if cfg.get("press_align_max_deg") is None:
+            raise ValueError("press_align_adaptive requires a target press_align_max_deg")
+        callbacks.append(PressAlignAdaptive(
+            a["start"], cfg["press_align_max_deg"], a.get("step", 2.5), a.get("window", 400),
+            a.get("advance", 0.8), a.get("back_off", 0.3), cfg.get("horizon", 1000),
+            os.path.join(log_dir, "checkpoints", "press_align_state.json")))  # synced to GCS
+    elif cfg.get("press_align_max_deg_start") is not None:
+        if cfg.get("press_align_max_deg") is None:
+            raise ValueError("press_align_max_deg_start requires a target press_align_max_deg")
+        callbacks.append(PressAlignCurriculum(
+            cfg["press_align_max_deg_start"], cfg["press_align_max_deg"],
+            cfg.get("press_align_anneal_steps", 8_000_000),
+            origin=cfg.get("press_align_anneal_origin")))
     if cfg.get("action_rate_cost_start") is not None:
         callbacks.append(ActionRateCostCurriculum(
             cfg["action_rate_cost_start"], cfg["action_rate_cost"],
