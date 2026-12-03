@@ -112,6 +112,14 @@ class RobosuiteGymWrapper(gym.Env):
     def get_press_align_max_deg(self):
         return self._env.get_press_align_max_deg()
 
+    # Contact force that ends the episode (curriculum, docs 6.96), same rule.
+    def set_force_stop(self, v):
+        self._env.set_force_stop(v)
+        return self.get_force_stop()
+
+    def get_force_stop(self):
+        return self._env.get_force_stop()
+
     def close(self):
         self._env.close()
 
@@ -333,6 +341,61 @@ class PressAlignAdaptive(BaseCallback):
         self.logger.record("curriculum/press_align_max_deg", float(self.current))
 
 
+class ForceStopAdaptive(BaseCallback):
+    """Contact force that ends an episode as a failure (docs 6.96): lowered by `step` [N] after `window`
+    episodes with success rate >= `advance`, raised below `back_off`. State in `state_path` for --resume."""
+
+    def __init__(self, start, end, step, window, advance, back_off, state_path, verbose=0):
+        super().__init__(verbose)
+        self.start, self.end, self.step = float(start), float(end), float(step)
+        self.window, self.advance, self.back_off = int(window), float(advance), float(back_off)
+        self.state_path, self.current, self.ok, self.peak, self.trip = state_path, None, [], [], []
+
+    def _apply(self, v):
+        self.training_env.env_method("set_force_stop", float(v))
+        for g in self.training_env.env_method("get_force_stop"):
+            if g is None or abs(float(g) - v) > 1e-9:
+                raise RuntimeError(f"force-stop curriculum did NOT reach the env: set {v}, read back {g}")
+        self.current = float(v)
+        os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
+        with open(self.state_path, "w") as f:
+            json.dump({"force_stop": self.current, "step": int(self.num_timesteps)}, f)
+
+    def _on_training_start(self) -> None:
+        v = self.start
+        if os.path.exists(self.state_path):
+            with open(self.state_path) as f:
+                v = float(json.load(f)["force_stop"])
+        self._apply(v)
+        print(f"[force-stop adaptive] start: step {self.num_timesteps}, {v:.0f} N, target {self.end:.0f} N, "
+              f"step {self.step}, window {self.window}, advance >= {self.advance}")
+
+    def _on_step(self) -> bool:
+        for info in self.locals.get("infos", []):
+            if info.get("episode") is not None:
+                self.ok.append(float(info["is_success"]))
+                self.peak.append(info["force_peak"])
+                self.trip.append(float(info["force_trip"]))
+        if len(self.ok) >= self.window:
+            rate, v = float(np.mean(self.ok)), self.current
+            self.logger.record("curriculum/force_success", rate)
+            self.logger.record("curriculum/force_peak_median", float(np.median(self.peak)))
+            self.logger.record("curriculum/force_trip_rate", float(np.mean(self.trip)))
+            if rate >= self.advance:
+                v = max(self.end, v - self.step)
+            elif rate < self.back_off:
+                v = min(self.start, v + self.step)
+            print(f"[force-stop adaptive] step {self.num_timesteps}: success {rate:.2f}, trips {np.mean(self.trip):.2f}, "
+                  f"peak median {np.median(self.peak):.0f} N, limit {self.current:.0f} -> {v:.0f} N", flush=True)
+            self.ok, self.peak, self.trip = [], [], []
+            if v != self.current:
+                self._apply(v)
+        return True
+
+    def _on_rollout_end(self) -> None:
+        self.logger.record("curriculum/force_stop", float(self.current))
+
+
 class EstopForceCurriculum(BaseCallback):
     """Linear E-stop hardening in TRAINING envs (docs 6.34): starts from a button the
     old policy can press and interpolates the numeric profile keys to the target.
@@ -475,6 +538,9 @@ def env_kwargs_from_cfg(cfg):
         # Straight press (docs 6.87); the curriculum overrides it in training envs.
         press_align_max_deg=cfg.get("press_align_max_deg"),
         press_align_floor_deg=cfg.get("press_align_floor_deg"),
+        target_wall=cfg.get("target_wall"),
+        force_guard=cfg.get("force_guard"),
+        force_trip_cost=cfg.get("force_trip_cost", 25.0),
         finger_misuse_cost=cfg.get("finger_misuse_cost", 0.0),
         contact_speed_cost=cfg.get("contact_speed_cost", 0.0),
         dense_align_coef=cfg.get("dense_align_coef", 0.05),
@@ -609,6 +675,11 @@ def main():
             cfg["button_estop_profile_start"], cfg["button_estop_profile"],
             cfg.get("button_estop_anneal_steps", 1_000_000),
             origin=cfg.get("button_estop_anneal_origin")))
+    if cfg.get("force_stop_adaptive") is not None:
+        a = cfg["force_stop_adaptive"]
+        callbacks.append(ForceStopAdaptive(
+            a["start"], cfg["force_guard"]["stop"], a["step"], a["window"], a["advance"], a["back_off"],
+            os.path.join(log_dir, "checkpoints", "force_stop_state.json")))
     if cfg.get("press_align_adaptive") is not None:
         a = cfg["press_align_adaptive"]
         if cfg.get("press_align_max_deg") is None:

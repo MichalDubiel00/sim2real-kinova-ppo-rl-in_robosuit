@@ -31,7 +31,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
-from geometry_msgs.msg import TwistStamped
+from geometry_msgs.msg import TwistStamped, WrenchStamped
 from std_msgs.msg import String, Bool, Int32
 from rosgraph_msgs.msg import Clock
 
@@ -80,11 +80,31 @@ class SimPlant:
             env.step(np.zeros(7))
         self.g_act = np.asarray(rob._ref_joint_gripper_actuator_indexes["right"])
         self.g_ctrl = self.d.ctrl[self.g_act].copy()
+        # rigid closed fingers: in contact with each other they chatter at up to 47 rad/s and drag the arm
+        jn = lambda j: mujoco.mj_id2name(self.m, mujoco.mjtObj.mjOBJ_JOINT, j) or ""
+        fj = [j for j in range(self.m.njnt) if jn(j).startswith("gripper0")]
+        self.f_q, self.f_v = self.m.jnt_qposadr[fj], self.m.jnt_dofadr[fj]
+        self.f_q0 = self.d.qpos[self.f_q].copy()
         self.set_q(q0)
         self.t = 0.0
         self.btn_adr = list(env._btn_qposadr)
         self.pressed = set()
         self.on_press = None
+        names = [mujoco.mj_id2name(self.m, mujoco.mjtObj.mjOBJ_GEOM, i) or "" for i in range(self.m.ngeom)]
+        self.rob_geom = np.array([g.startswith(("robot0_", "gripper0_")) for g in names])
+        self.force, self.f_max = np.zeros(3), 0.0     # filtered contact force on the arm, peak since start
+
+    def _contact_force(self):
+        F, f6 = np.zeros(3), np.zeros(6)
+        for i in range(self.d.ncon):
+            c = self.d.contact[i]
+            r1, r2 = self.rob_geom[c.geom1], self.rob_geom[c.geom2]
+            if r1 == r2:
+                continue
+            self.mj.mj_contactForce(self.m, self.d, i, f6)
+            F += (1 if r2 else -1) * (c.frame.reshape(3, 3).T @ f6[:3])
+        self.force += self.dt / 0.02 * (F - self.force)
+        self.f_max = max(self.f_max, float(np.linalg.norm(self.force)))
 
     def set_q(self, q):
         self.d.qpos[self.qi] = q
@@ -131,11 +151,13 @@ class SimPlant:
         if self.g_act is not None and self.g_ctrl is not None:
             d.ctrl[self.g_act] = self.g_ctrl
         self.env.sim.step()
+        d.qpos[self.f_q], d.qvel[self.f_v] = self.f_q0, 0.0
         self.t += self.dt
+        self._contact_force()
         for i, a in enumerate(self.btn_adr):
             if d.qpos[a] > 0.0059 and i not in self.pressed:
                 self.pressed.add(i)
-                print(f"[mock lab] t={self.t:.1f} s: btn{i} pressed", flush=True)
+                print(f"[mock lab] t={self.t:.1f} s: btn{i} pressed (peak force so far {self.f_max:.0f} N)", flush=True)
                 if self.on_press:
                     self.on_press(i)
 
@@ -160,6 +182,7 @@ class KinPlant:
         self.dt = 0.005
         self.t = 0.0
         self.pressed = set()
+        self.force, self.f_max = np.zeros(3), 0.0
 
     def set_q(self, q):
         self._q = np.asarray(q, dtype=np.float64).copy()
@@ -216,6 +239,7 @@ class MockLab(Node):
         self.create_subscription(TwistStamped, "/twist_controller/commands", self._tw, 1)
         self.create_subscription(String, "/goto_position", self._goto, 1)
         self.n_msg = self.n_db = 0
+        self.wr_pub = self.create_publisher(WrenchStamped, "/kinova_tool_wrench", 10)   # kortex_wrench_pub
         # press events, as a press detector would publish them (bridge --press-topic)
         self.press_pub = self.create_publisher(Int32, "/estop_pressed", 10)
         self.p.on_press = lambda i: self.press_pub.publish(Int32(data=int(i)))
@@ -268,6 +292,12 @@ class MockLab(Node):
         self.v_state += self.p.dt / self.a.tau * (np.r_[v, w] - self.v_state)
         self.p.step(self.v_state)
 
+    def publish_wrench(self):
+        m = WrenchStamped()
+        m.header.frame_id = "base"
+        m.wrench.force.x, m.wrench.force.y, m.wrench.force.z = map(float, self.p.force)
+        self.wr_pub.publish(m)
+
     def publish(self):
         st = self.get_clock().now().to_msg()
         if self.clk_pub is not None:
@@ -312,9 +342,11 @@ def main():
         k += 1
         if k % pub_every == 0:
             n.publish()
+        if k % max(1, int(round(0.025 / n.p.dt))) == 0:
+            n.publish_wrench()
         if k % int(10.0 / n.p.dt) == 0:
             print(f"[mock lab] t={n.p.t:.0f} s (wall {time.time() - t_wall0:.0f} s): {n.n_msg} twists, "
-                  f"{n.n_db} in the dead band, pressed {sorted(n.p.pressed)}", flush=True)
+                  f"{n.n_db} in the dead band, pressed {sorted(n.p.pressed)}, peak force {n.p.f_max:.0f} N", flush=True)
         lead = n.p.t / a.rtf - (time.time() - t_wall0)    # never faster than rtf x real time
         if lead > 0:
             time.sleep(lead) if not n.p.sim_clock else rclpy.spin_once(n, timeout_sec=lead)

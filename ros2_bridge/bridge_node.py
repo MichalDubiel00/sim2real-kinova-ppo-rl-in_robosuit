@@ -40,6 +40,7 @@ from robots import BACKENDS, make_robot
 from robots.base import GRIP_OFFSET
 from board import parse_board, measure_aruco, measure_caps
 
+MAX_JS_AGE_MS = 300.0        # older joint data: the policy drives blind (2.4 s seen on 2026-12-03)
 WORLD_FILE = os.path.expanduser("~/Batchelor/webots_ros2_spot/worlds/spot.wbt")
 # Flange (end_effector_link) rotation vs robosuite eef_quat, measured in Webots (6.26);
 # verified by the startup check on hardware.
@@ -231,6 +232,11 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
         t0 = time.time()
         rclpy.spin_once(node, timeout_sec=0.0)
         age = 1000 * (time.time() - node.js_stamp)   # after spin_once, else negative
+        if age > MAX_JS_AGE_MS and getattr(node, "streams_twist", False):
+            node.send_zero()
+            node.get_logger().error(f"[joint states] {age:.0f} ms old (limit {MAX_JS_AGE_MS:.0f}) - end of run; "
+                                    "check the network and /joint_states")
+            break
         q = unw(node.q)
         bp, bR = board_now()
         if bp is not None:
@@ -246,6 +252,15 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
         v, w = (to_twist.step(a, q, node.qd) if getattr(to_twist, "needs_state", False)
                 else to_twist.step(a))
         out = ""
+        if args.target_wall > 0:                 # as target_wall in training (docs 6.96)
+            caps, _ = core.buttons_base(board_p, board_R)
+            ex = np.asarray(board_R)[:, 0]
+            gap = float((caps[tgt] - core.grip_pose(q)[0]) @ ex) + args.target_wall
+            vx, vmax = float(v @ ex), (gap / 0.25 if gap > 0 else -0.05)
+            if vx > vmax:
+                v = v + (vmax - vx) * ex
+                if hasattr(to_twist, "resync"):
+                    to_twist.resync()
         if wall is not None:
             grip = np.asarray(obs["robot0_eef_pos"]) - core.base_in_world
             v, stop_w, d_w = wall.filter(grip, v)
@@ -255,6 +270,10 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
                 break
             out = d_w
         out = (out + " " + node.output(v, w, q)).strip()
+        if getattr(node, "fault", None):
+            node.send_zero()
+            node.get_logger().error(f"[force] {node.fault} - end of run")
+            break
         if hasattr(to_twist, "resync") and "clipped" in out:
             to_twist.resync()            # the arm did not get the plant's twist
         dist = float(obs["target_distance"][0])
@@ -414,6 +433,14 @@ def parse_args():
                     help="[kortex] Kinova Web App tool TCP offset along flange Z [m]")
     ap.add_argument("--no-send", action="store_true",
                     help="[labpy] compute obs/actions, publish nothing (no motion, no /goto_position)")
+    ap.add_argument("--mock", action="store_true",
+                    help="[labpy] tools/mock_labpy.py instead of the arm: no joint offsets")
+    ap.add_argument("--target-wall", type=float, default=None,
+                    help="fingers stay at most this far [m] behind the target cap's top; default: the scene's "
+                         "training config (p85f 0.02), otherwise off")
+    ap.add_argument("--force-limit", type=float, default=70.0,
+                    help="[labpy] contact force [N] at which motion into the contact is zero; needs "
+                         "kortex_wrench_pub.py on max1; 0 = off")
     ap.add_argument("--retreat", type=float, default=None,
                     help="[labpy] after the loop back away from the board by this many metres (default off)")
     ap.add_argument("--no-switch", action="store_true",
@@ -453,6 +480,12 @@ def main():
     print(f"[bridge] loading the core (MuJoCo, {args.scene} scene) and the policy {model_path}...")
     core = ObsCore(scene)
     model = PPO.load(model_path, device="cpu")
+    if args.target_wall is None:
+        import yaml
+        cfg = yaml.safe_load(open(scene["cfg"])) if "cfg" in scene else {}
+        args.target_wall = float((cfg.get("target_wall") or {}).get("margin", 0.0))
+    if args.target_wall > 0:
+        print(f"[target wall] {1000 * args.target_wall:.0f} mm behind the target cap")
     args.rate = args.rate or core.rate
     if abs(args.rate - core.rate) > 1e-6:
         print(f"[bridge] WARNING: loop {args.rate:.3f} Hz, training {core.rate:.3f} Hz")
@@ -602,6 +635,13 @@ def main():
             if not ok and not args.skip_check:
                 node.get_logger().error("core and robot DISAGREE on kinematics - stop")
                 return 1
+
+        # lab arm: measured joint angles -> angles at which the training FK matches Kortex (docs 6.93)
+        q_off = getattr(node, "q_offset", None)
+        if q_off is not None and np.any(q_off):
+            raw_unw = unw
+            unw = lambda q: raw_unw(q) + q_off
+            print(f"[calib] joint offsets [deg] {np.round(np.degrees(q_off), 2)}")
 
         # ---- 5. output on
         if not node.start_output():

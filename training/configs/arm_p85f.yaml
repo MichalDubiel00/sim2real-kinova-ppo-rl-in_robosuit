@@ -1,0 +1,113 @@
+# Arm P85F: P85B in the envelope of the real bridge (docs 6.96). Start: arm_p85b 166.62M, +6M.
+# Hardware 2026-12-03: btn0 latched once, then the fingers went beside a cap and pushed Spot away (74-128 N);
+# a lying Spot slides at about the force a cap needs (30-61 N). In training the base is fixed and nothing
+# limited the force (P85B peaks at 132 N median). Changes vs arm_p85b: (1) target_wall: the fingers cannot go more
+# than 2 cm behind the target cap and slow down toward it; (2) force_guard: the bridge's force limit with its
+# delay; (3) a contact force above the threshold ends the episode as a failure, 150 -> 80 N, stepping down
+# only while >= 85 % of the episodes succeed. No straight-press rule: caps latched with the tool up to 52 deg off axis.
+# P85B zero-shot here (n=8, h=1200, no force stop): 7/8, peak 60 N median (132 N without wall and guard, 8/8).
+# Criterion (n=100, h=2000 at 8.065 Hz, d=0, start rl_start, P85F scene, force stop 80 N; base 0.20, 0.40, 0.62):
+# success >= 90/100 at each height (a force stop is a failure); median of the episode peak force <= 60 N;
+# Spot-contact episodes <= 5/100; time to success <= 800 steps. Reported, not gating: d=1, mock series.
+# Progress stop rule: force threshold <= 110 N within +3M steps, otherwise the run is stopped.
+# Local machine: 8 envs x 2048 = 16384 samples per update; other core counts: keep n_envs x n_steps = 16384.
+algorithm: PPO
+policy: MlpPolicy
+
+learning_rate: 0.00003
+n_steps: 2048
+n_envs: 8
+batch_size: 64
+n_epochs: 10
+
+gamma: 0.99
+gae_lambda: 0.95
+clip_range: 0.2
+clip_range_vf: null
+ent_coef: 0.005
+vf_coef: 0.5
+max_grad_norm: 0.5
+
+policy_kwargs:
+  net_arch: [256, 256]
+  activation_fn: tanh
+
+robot: Kinova3_6DOF             # Kinova3_6DOF = lab Gen3 6DOF (obs 120); Kinova3 = stock 7DOF (obs 128)
+
+init_qpos: [0.0, 1.4692, -2.2410, 3.1403, -2.0200, 3.1416] # rl_start (lab saved action) [rad] (docs 6.42)
+spot_body: true                 # Spot body as an obstacle (docs 6.42)
+spot_front_cam: true            # front camera bar as an obstacle
+spot_collision_cost: 5.0        # per-step Spot-body contact penalty
+force_gripper_closed: true      # gripper action overridden to closed
+finger_press_gate: true         # a press counts only with a finger on the cap
+finger_misuse_cost: 0.0         # v2.5 penalty, rejected (docs 6.6)
+contact_speed_cost: 0.0         # v2.5 penalty, rejected (docs 6.6)
+target_wall: {margin: 0.02, t_brake: 0.25}                   # docs 6.96; same filter in the bridge
+force_guard: {lo: 40.0, hi: 70.0, stop: 80.0, delay: 0.10}   # [N, s]; stop = final value, used by the eval env
+force_trip_cost: 25.0           # = one press
+force_stop_adaptive: {start: 150.0, step: 5.0, window: 200, advance: 0.85, back_off: 0.5}
+dense_align_coef: 0.05          # axis-alignment dense term
+collision_cost: 5.0             # per-step arm-board/wall contact penalty
+action_rate_cost: 0.3           # penalty on ||a_t - a_{t-1}||^2
+approach_speed_cost: 0.0        # approach-speed penalty, 0 = off (docs 6.45)
+approach_brake_time: 0.30       # allowed approach speed = distance / this [s]
+action_rate_anneal_steps: 2000000 # action-rate curriculum length [steps]
+action_rate_anneal_origin: 50223552 # fixed curriculum origin step, needed for --resume
+depress_shaping_k: 400.0        # potential shaping on cap depression
+depress_clip_buffer: 0.001      # shaping depth capped at activation + buffer [m] (docs 6.19)
+activation_depth: 0.0059        # cap travel counted as a press [m]
+base_x_offset: -0.43            # Spot stand-off: arm base 0.93 m from the wall (docs 6.68)
+base_x_noise: 0.02              # per-episode stand-off noise [m]
+gripper: Robotiq85Gripper       # lab gripper as measured 19.11 (85 mm stroke; docs 6.79)
+button_xml: button_lab.xml      # lab E-stop boxes, cap top 80 mm above the face (docs 6.66)
+
+total_timesteps: 6000000       # ignored on --resume (--timesteps = additional steps)
+horizon: 2000                   # episode length [control steps] = 248 s at 8.065 Hz
+control_freq: 8.064516129032258  # 500/62 Hz: integer substeps (docs 6.71)
+obs_vel_scale: 2.48             # 20 / control_freq: velocity obs look like the 20 Hz loop
+action_ema: 0.5                 # in-loop low-pass on arm actions (docs 6.73)
+random_order: true              # random target order per episode
+
+board_pos_noise: 0.06           # per-episode board offset [m]
+percep_pos_bias: 0.015          # per-episode perception bias [m]
+percep_pos_noise: 0.005         # per-step perception noise [m]
+percep_axis_noise: 0.05         # per-episode press-axis noise
+base_z_noise: 0.03              # ignored when base_z_range is set
+base_z_range: [0.18, 0.65]      # lying (lab 25.11: 0.195) .. standing [m]
+standoff_keep_reach: true       # stand-off follows the height, base-board distance kept
+obs_base_relative: true         # EEF position relative to the arm base
+lab_cam_box: [0.060, 0.115, -0.100, 0.100, -0.030, 0.060] # measured lab front camera + 1.5 cm (docs 6.74)
+
+joint_vel_limits: [0.873, 0.873, 0.873, 0.873, 0.873, 0.873] # lab Web App 50 deg/s [rad/s]
+joint_acc_limits: [5.2, 5.2, 5.2, 10.0, 10.0, 10.0] # joint acceleration limits [rad/s^2] (Gen3 R07 table 48)
+joint_acc_limit_mode: scale     # scale = firmware semantics; clip = per joint (docs 6.50)
+action_delay_steps: [0, 1]      # loop dead time [control steps of 124 ms]; drawn per episode
+acc_demand_cost: 0.0            # penalty on demand above the limit (measured substep ripple, docs 6.48)
+acc_margin_bonus: 0.0           # bonus for margin below the limit (same caveat)
+joint_acc_limits_noise: [0.6, 1.4] # per-episode multiplier of the acceleration limits
+
+log_std_max: 0.0                # cap on the policy's log_std (LogStdClamp, docs 6.25)
+target_kl: 0.03                 # early stop of a PPO update
+
+checkpoint_freq: 100000
+eval_freq: 200000
+n_eval_episodes: 20
+log_dir: logs/board_6dof/arm_p85f
+tensorboard_log: logs/tensorboard
+
+button_estop_profile:           # latching E-stop force profile (docs 6.34)
+  f_start: 10.0
+  f_peak: 20.0
+  x_peak: 0.004
+  f_after: 5.0
+  snap_width: 0.0003
+  x_stroke: 0.006
+  latch: true
+
+joint_vel_limit_mode: scale     # scale = proportional, direction kept (twist mode); clip = per joint
+eef_twist_limits: [0.2, 0.349]  # lab Web App Cartesian Joystick caps [m/s, rad/s]
+n_eval_envs: 2                  # parallel evaluation envs
+gripper_obs_const:              # [qpos, qvel] observed for the gripper (docs 6.83)
+  - [0.4681, -0.1309, 0.0411, 0.5320, 0.1498, 0.2480]
+  - [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+joint_range_margin_deg: 1.5     # = bridge limit guard

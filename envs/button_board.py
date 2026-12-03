@@ -84,6 +84,11 @@ class ButtonBoardEnv(ManipulationEnv):
         press_align_max_deg: straight press (docs 6.87): with the gripper axis more than this
                              from a cap's axis the cap does not travel inward (jammed) and a
                              press does not count; None = off
+        target_wall:         dict(margin, t_brake) or None: virtual wall `margin` [m] behind the target cap's top,
+                             as in the bridge; speed toward it is capped at gap / t_brake (docs 6.96)
+        force_guard:         dict(lo, hi, stop, delay) or None: the bridge's contact force limit; motion into the
+                             contact is scaled down from lo to hi [N], `stop` ends the episode as a failure,
+                             delay [s] = wrench + driver dead time
         press_align_floor_deg: dict(heights=[h...], caps=[[btn0..btn4] per height]): per-cap lower
                              bound on that threshold vs arm base height, from the IK feasibility
                              map (docs 6.89); a cap is never stricter than its geometric minimum
@@ -196,6 +201,9 @@ class ButtonBoardEnv(ManipulationEnv):
         activation_depth=None,
         press_align_max_deg=None,
         press_align_floor_deg=None,
+        target_wall=None,
+        force_guard=None,
+        force_trip_cost=25.0,
         **kwargs,
     ):
         self.use_object_obs = use_object_obs
@@ -219,6 +227,11 @@ class ButtonBoardEnv(ManipulationEnv):
         self.approach_dir_tol_deg = float(approach_dir_tol_deg)
         self.press_align_max_deg = (None if press_align_max_deg is None else float(press_align_max_deg))
         self.press_align_floor_deg = press_align_floor_deg
+        self.target_wall = None if target_wall is None else dict(target_wall)
+        self.force_guard = None if force_guard is None else dict(force_guard)
+        self.force_trip_cost = float(force_trip_cost)
+        self._rob_geom = None
+        self._reset_force()
         self._cap_hold = None
         self.collision_cost = collision_cost
         self.action_rate_cost = action_rate_cost
@@ -676,6 +689,8 @@ class ButtonBoardEnv(ManipulationEnv):
             -self.percep_pos_bias, self.percep_pos_bias, size=3)
         self._bias_axis = np.random.normal(0.0, self.percep_axis_noise, size=3)
 
+        self._rob_geom = None            # the model may be new after a hard reset
+        self._reset_force()
         # Reset shaping state (reward v2)
         self._prev_dist = None
         self._prev_target = None
@@ -844,6 +859,59 @@ class ButtonBoardEnv(ManipulationEnv):
             return p["f_peak"] + (p["f_after"] - p["f_peak"]) * (x - p["x_peak"]) / p["snap_width"]
         return p["f_after"]
 
+    def _reset_force(self):
+        self._force = np.zeros(3)            # low-passed contact force on the arm [N]
+        self._force_peak = 0.0
+        self._force_hist = []
+        self._force_trip = False
+
+    def set_force_stop(self, v):
+        """Episode-ending contact force [N] (curriculum, docs 6.96)."""
+        self.force_guard["stop"] = float(v)
+
+    def get_force_stop(self):
+        return None if self.force_guard is None else self.force_guard["stop"]
+
+    def _update_force(self):
+        """Contact force of the environment on the arm and gripper, once per physics substep."""
+        m, d = self.sim.model._model, self.sim.data._data
+        if self._rob_geom is None:
+            self._rob_geom = np.array([(mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, i) or "")
+                                       .startswith(("robot0_", "gripper0_")) for i in range(m.ngeom)])
+        F, f6 = np.zeros(3), np.zeros(6)
+        for i in range(d.ncon):
+            c = d.contact[i]
+            r1, r2 = self._rob_geom[c.geom1], self._rob_geom[c.geom2]
+            if r1 != r2:
+                mujoco.mj_contactForce(m, d, i, f6)
+                F += (1 if r2 else -1) * (c.frame.reshape(3, 3).T @ f6[:3])
+        self._force += min(1.0, self.model_timestep / 0.02) * (F - self._force)
+        f = float(np.linalg.norm(self._force))
+        self._force_peak = max(self._force_peak, f)
+        self._force_trip = self._force_trip or f >= self.force_guard["stop"]
+        self._force_hist.append(self._force.copy())
+        n = int(round(self.force_guard.get("delay", 0.1) / self.model_timestep))
+        if len(self._force_hist) > n + 1:
+            self._force_hist.pop(0)
+
+    def _safety_twist(self, t, site):
+        """The bridge's filters on the grip-point twist (world frame): target wall, force limit."""
+        t = t.copy()
+        if self.target_wall is not None and getattr(self, "_btn_top_ids", None) is not None and not all(self._pressed):
+            x = float(self.sim.data.site_xpos[site][0])
+            gap = float(self.sim.data.site_xpos[self._btn_top_ids[self._target_btn()]][0]) + self.target_wall["margin"] - x
+            t[0] = min(t[0], gap / self.target_wall["t_brake"] if gap > 0 else -0.05)      # behind it: drift back out
+        g = self.force_guard
+        if g is not None and self._force_hist:
+            F = self._force_hist[0]
+            f = float(np.linalg.norm(F))
+            if f > g["lo"]:
+                s = float(np.clip((g["hi"] - f) / (g["hi"] - g["lo"]), 0.0, 1.0))
+                n = F / f
+                t[:3] -= (1.0 - s) * min(0.0, float(t[:3] @ n)) * n
+                t[3:] *= s
+        return t
+
     def _install_joint_limit_hook(self):
         # Hook both step1/step2 (lite_physics) and step. Call the CLASS implementation on
         # the current self.sim, never a bound self.sim method: the closure would form a
@@ -871,7 +939,8 @@ class ButtonBoardEnv(ManipulationEnv):
             lim_v, lim_a = self.joint_vel_limits, self.joint_acc_limits
             tw = getattr(self, "eef_twist_limits", None)
             robots = getattr(self, "robots", None)
-            arm_ok = not ((lim_v is None and lim_a is None and tw is None) or not robots or
+            safe = self.target_wall is not None or self.force_guard is not None
+            arm_ok = not ((lim_v is None and lim_a is None and tw is None and not safe) or not robots or
                           getattr(robots[0], "_ref_joint_vel_indexes", None) is None)
             if arm_ok:
                 vidx = robots[0]._ref_joint_vel_indexes
@@ -882,7 +951,9 @@ class ButtonBoardEnv(ManipulationEnv):
             if arm_ok:
                 v = np.array(d.qvel[vidx], dtype=np.float64)
                 v_in = v.copy()
-                if tw is not None:
+                if self.force_guard is not None:
+                    self._update_force()
+                if tw is not None or safe:
                     M = self.sim.model._model
                     site = robots[0].eef_site_id[robots[0].arms[0]]
                     jacp = np.zeros((3, M.nv)); jacr = np.zeros((3, M.nv))
@@ -890,9 +961,13 @@ class ButtonBoardEnv(ManipulationEnv):
                     J = np.vstack([jacp[:, vidx], jacr[:, vidx]])
                     t = J @ v
                     nl, na = np.linalg.norm(t[:3]), np.linalg.norm(t[3:])
-                    if nl > tw[0] or na > tw[1]:
+                    t2 = t
+                    if tw is not None and (nl > tw[0] or na > tw[1]):
                         t2 = np.concatenate([t[:3] * min(1.0, tw[0] / max(nl, 1e-12)),
                                              t[3:] * min(1.0, tw[1] / max(na, 1e-12))])
+                    if safe:
+                        t2 = self._safety_twist(t2, site)
+                    if np.any(t2 != t):
                         lam2 = 1e-6
                         v = J.T @ np.linalg.solve(J @ J.T + lam2 * np.eye(6), t2)
                 v_tw = v.copy()
@@ -930,7 +1005,7 @@ class ButtonBoardEnv(ManipulationEnv):
                     self._v_cmd_prev = v.copy()
                 if getattr(self, "_limit_debug", False):
                     self._limit_last = dict(v_in=v_in, v_tw=v_tw, v=v.copy(), q_prev=q_prev,
-                                            J=(J if tw is not None else None))
+                                            J=(J if tw is not None or safe else None))
                 d.qvel[vidx] = v
                 d.qpos[qidx] = q_prev + v * self.model_timestep
             if btn_ok:
@@ -1185,8 +1260,14 @@ class ButtonBoardEnv(ManipulationEnv):
         """Terminate the episode once all buttons are pressed (reward v2):
         the completion bonus is a terminal reward, no post-success loitering."""
         reward, done, info = super()._post_action(action)
-        if self._check_success():
+        success = self._check_success()
+        if self._force_trip and not success:
+            reward -= self.force_trip_cost * self.reward_scale / self.REWARD_NORM
             done = True
+        if success:
+            done = True
+        info["is_success"] = bool(success)
+        info["force_peak"], info["force_trip"] = float(self._force_peak), bool(self._force_trip)
         return reward, done, info
 
     def _check_spot_collision(self):

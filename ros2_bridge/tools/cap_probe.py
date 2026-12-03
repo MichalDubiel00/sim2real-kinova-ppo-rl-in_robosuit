@@ -24,8 +24,9 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, ".."), os.path.join(HERE, "..", "core")]
-import cap_board as CB  # noqa: E402
-from cap_board import img_to_bgr, depth_to_np  # noqa: E402
+import core.cap_board as CB  # noqa: E402
+import core.lab_calib as LC  # noqa: E402
+from core.cap_board import img_to_bgr, depth_to_np  # noqa: E402
 from core.obs_core import ObsCore, SCENES  # noqa: E402
 
 JOINTS = [f"joint_{i}" for i in range(1, 7)]
@@ -52,7 +53,12 @@ def parse_pose(s):
 class Measure:
     def __init__(self, args):
         self.core = ObsCore(SCENES[args.scene])
-        self.prior = self.prior0 = parse_pose(args.prior)
+        p, R = parse_pose(args.prior)
+        if CB.rot_err_deg(R, np.eye(3)) > CB.MAX_TILT_DEG:
+            print("[caps] prior turned by more than 30 deg: its rotation is ignored")
+            R = np.eye(3)
+        self.prior = self.prior0 = (p, R)
+        self.points = LC.blob_points(self.core)
         self.args = args
         self.poses, self.errs, self.dchk, self.last = [], [], [], None
         self.q_prev = None
@@ -65,10 +71,13 @@ class Measure:
             self.q_prev = q
             return dict(fail="arm moving")
         self.q_prev = q
-        T_bf = self.core.flange_pose_R(q)
-        T_bc = CB.compose(T_bf, (CB.P_FLANGE_CAM_URDF, CB.R_FLANGE_CAM_URDF))
-        res = CB.board_from_image(bgr, K, D, T_bc, self.core.btn_offsets, self.prior,
-                                  gate_px=self.args.gate, max_err_px=self.args.max_err)
+        T_bc = CB.compose(self.core.flange_pose_R(q + LC.JOINT_OFFSET), LC.flange_cam())
+        res = CB.board_from_image(bgr, K, D, T_bc, self.points, self.prior,
+                                  gate_px=self.args.gate, max_err_px=self.args.max_err,
+                                  upright_deg=LC.UPRIGHT_DEG)
+        if "fail" not in res:
+            far = LC.too_far(self.core, T_bc, res["T_base_board"])
+            res = dict(res, fail=far) if far else res
         self.last = (bgr, res, K, D, q)
         if "fail" in res:
             return res
@@ -78,7 +87,7 @@ class Measure:
         self.errs.append(res["err_px"].max())
         if depth is not None:
             T_cb = CB.compose(CB.inv(*T_bc), res["T_base_board"])
-            self.dchk.append(CB.depth_check(depth[0], K, T_cb, self.core.btn_offsets, res["caps"],
+            self.dchk.append(CB.depth_check(depth[0], K, T_cb, self.points, res["caps"],
                                             scale=depth[1]))
         return res
 
@@ -201,7 +210,7 @@ def main():
     ap.add_argument("--every", type=int, default=3, help="[bag] use every n-th image")
     ap.add_argument("--timeout", type=float, default=20.0)
     ap.add_argument("--gate", type=float, default=120.0, help="association gate [px]")
-    ap.add_argument("--max-err", type=float, default=4.0, help="max reprojection error [px]")
+    ap.add_argument("--max-err", type=float, default=8.0, help="max reprojection error [px]")
     ap.add_argument("--save", default=None, help="annotated last frame (+ _mask)")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()

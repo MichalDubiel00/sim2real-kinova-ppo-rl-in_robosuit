@@ -3,7 +3,7 @@
 # episodes ran to the horizon, 0 successes at 20 deg by 182.6M (docs 6.87).
 # Changes vs arm_p85s: (1) threshold steps down 2.5 deg only after >= 80 % of the last 400 training
 # episodes succeed, steps back up below 30 %; (2) per-cap floor from the IK feasibility map
-# (front branch, 5 deg tilt grid, collision-free): floor = geometric minimum + 10 deg. Only the upper
+# (front branch, 5 deg tilt grid, collision-free): floor = geometric minimum + 10 deg. Only the lower
 # corner caps at a high base need it (btn3/btn4: 25/50 deg at 0.50, 30/30 at 0.55, 50/35 at 0.60,
 # 50/40 at 0.65); everywhere else the minimum is <= 15 deg and the 20 deg target applies.
 # Criterion (n=100, h=2000 at 8.065 Hz, lab caps, filter on, d=0, start rl_start, 2F-85, P85A scene:

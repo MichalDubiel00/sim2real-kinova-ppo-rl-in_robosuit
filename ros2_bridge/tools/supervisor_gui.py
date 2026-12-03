@@ -159,6 +159,9 @@ class Window(QtWidgets.QWidget):
         f.addRow("board x,y,z[,rx,ry,rz]", hb)
         f.addRow("sequence", self.seq)
         f.addRow("wall x [m]", self.wallx)
+        self.twall = QtWidgets.QLineEdit("0.02")
+        self.twall.setToolTip("fingers stay this far behind the target cap at most; 0 = off")
+        f.addRow("target wall [m]", self.twall)
         f.addRow("steps", self.steps)
         f.addRow("", self.nosend)
         f.addRow("csv", self.csv)
@@ -237,7 +240,8 @@ class Window(QtWidgets.QWidget):
             return
         args = ["ros2_bridge/bridge_node.py", "--scene", self.scene.currentText(), "--backend", "labpy",
                 "--board", self.board.text().strip(), "--sequence", self.seq.text().strip(),
-                "--operator-topic", "--wall-x", self.wallx.text().strip(), "--steps", str(self.steps.value())]
+                "--operator-topic", "--wall-x", self.wallx.text().strip(),
+                "--target-wall", self.twall.text().strip() or "0", "--steps", str(self.steps.value())]
         if self.nosend.isChecked():
             args.append("--no-send")
         if self.csv.text().strip():

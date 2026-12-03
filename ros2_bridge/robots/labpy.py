@@ -13,9 +13,11 @@ import time
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import TwistStamped
+from geometry_msgs.msg import TwistStamped, WrenchStamped
 from std_msgs.msg import String, Bool
 
+from core.force_guard import ForceGuard
+from core.lab_calib import JOINT_OFFSET
 from core.obs_core import wrap_pi
 from core.twist_out import base_to_tool, shift_point
 from robots.base import RobotBase
@@ -62,6 +64,48 @@ class LabPyRobot(RobotBase):
                                  lambda m: setattr(self, "goto_result", bool(m.data)), 1)
         self.n_deadband = 0
         self.n_limit = 0
+        mock = bool(getattr(args, "mock", False))
+        self.q_offset = np.zeros(6) if mock else JOINT_OFFSET   # the bridge loop adds it to the measured angles
+        # contact force limit; the wrench comes from tools/kortex_wrench_pub.py (40 Hz, base frame)
+        hi = float(getattr(args, "force_limit", 0.0))
+        self.guard = ForceGuard(0.57 * hi, hi, hi + 30.0) if hi > 0 else None
+        self._cmd = None             # last commanded (v, w, R, time), re-filtered on every wrench sample
+        self._wrench_t = None
+        self.fault = None
+        if self.guard:
+            self.create_subscription(WrenchStamped, "/kinova_tool_wrench", self._on_wrench, 10)
+
+    # ------------------------------------------------- contact force --
+    def _now(self):
+        return self.sim_t if self.sim_t is not None else time.time()
+
+    def _on_wrench(self, m):
+        f = np.array([m.wrench.force.x, m.wrench.force.y, m.wrench.force.z])
+        self._wrench_t = self._now()
+        if self.guard.bias is None:
+            self.guard.tare(f)
+            return
+        self.guard.update(f)
+        if self.guard.tripped and self.fault is None:
+            self.fault = f"contact force {np.linalg.norm(self.guard.f):.0f} N >= {self.guard.f_stop:.0f} N"
+            self.send_zero()
+        elif self.guard.active and self._cmd is not None and self._now() - self._cmd[3] < 0.2:
+            with self._lock:         # between policy steps (124 ms) the held twist would keep pushing
+                self._send_cmd()
+
+    def start_output(self):
+        """Tare the wrench with the arm still. Motion without force data is refused."""
+        if self.guard is None or not self.send:
+            return True
+        self.guard._tare = []
+        self.spin_for(1.5)
+        if not self.guard.set_bias():
+            self.get_logger().error("no /kinova_tool_wrench: start kortex_wrench_pub.py on max1 "
+                                    "(or --force-limit 0 to run WITHOUT the force limit)")
+            return False
+        print(f"[force] limit on: {self.guard.f_lo:.0f}-{self.guard.f_hi:.0f} N slows the push, "
+              f"{self.guard.f_stop:.0f} N ends the run; bias {np.round(self.guard.bias, 1)} N")
+        return True
 
     # ------------------------------------------------------- state --
     def wait_ready(self, timeout=15.0):
@@ -133,21 +177,35 @@ class LabPyRobot(RobotBase):
         """v_base/w_base refer to the grip point in the base frame."""
         with self._lock:
             # keep j2/j3/j5 out of their last 1.5 deg: Kortex stops the whole arm at a joint limit
-            v_base, w_base, frozen = self.core.limit_twist(q, v_base, w_base, 1.0 / self.args.rate)
+            v_base, w_base, frozen = self.core.limit_twist(q - self.q_offset, v_base, w_base, 1.0 / self.args.rate)
             self.n_limit += int(bool(frozen))
             _, Rf = self.core.flange_pose_R(q)
             R = Rf @ R_FLANGE_TOOL           # firmware TOOL frame
-            z = R[:, 2]
-            # driver controls the Web App TCP, the policy the grip point
-            v_base, w_base = shift_point(v_base, w_base, (WEBAPP_TCP_Z - self.core.grip_offset) * z)
-            v_t, w_t = base_to_tool(v_base, w_base, R)
-            msg = np.r_[v_t, w_t] / DRIVER_SCALE
-            db = bool(np.all(np.abs(msg) < DEAD_BAND) and np.any(msg != 0))
+            if self.guard and self.send and self._now() - (self._wrench_t or 0.0) > 0.5:
+                self.fault = self.fault or "no /kinova_tool_wrench for 0.5 s"
+            self._cmd = (v_base, w_base, R, self._now())
+            db, pushed = self._send_cmd()
             self.n_deadband += int(db)
-            if self.send:
-                self._publish(msg)
             self._sent()
-        return (f"limit j{frozen} " if frozen else "") + ("deadband " if db else "") + ("" if self.send else "dry")
+        return ((f"limit j{frozen} " if frozen else "") + ("deadband " if db else "")
+                + (f"clipped: force {np.linalg.norm(self.guard.f):.0f} N " if pushed else "")
+                + ("" if self.send else "dry"))
+
+    def _send_cmd(self):
+        """Publish the last command through the force guard (lock held). Returns (deadband, force-limited)."""
+        v, w, R, _ = self._cmd
+        pushed = False
+        if self.guard and self.guard.bias is not None:
+            v, w, pushed = self.guard.limit(v, w)
+        if self.fault:
+            v, w = np.zeros(3), np.zeros(3)
+        # driver controls the Web App TCP, the policy the grip point
+        v, w = shift_point(v, w, (WEBAPP_TCP_Z - self.core.grip_offset) * R[:, 2])
+        v_t, w_t = base_to_tool(v, w, R)
+        msg = np.r_[v_t, w_t] / DRIVER_SCALE
+        if self.send:
+            self._publish(msg)
+        return bool(np.all(np.abs(msg) < DEAD_BAND) and np.any(msg != 0)), pushed
 
     def output_status(self):
         return "" if self.send else "  (--no-send: computed, not published)"

@@ -73,14 +73,17 @@ SCENE_P85B = dict(_LAB, name="p85b", cfg=os.path.join(_REPO, "training/configs/a
 # P85S (docs 6.87): P85B + straight press; same observation contract as P85B.
 SCENE_P85S = dict(SCENE_P85B, name="p85s", cfg=os.path.join(_REPO, "training/configs/arm_p85s.yaml"),
                   model=os.path.join(_REPO, "models/arm_p85s.zip"))
+# P85F (docs 6.96): P85B trained with the bridge's target wall and force limit.
+SCENE_P85F = dict(SCENE_P85B, name="p85f", cfg=os.path.join(_REPO, "training/configs/arm_p85f.yaml"),
+                  model=os.path.join(_REPO, "models/arm_p85f.zip"))
 SCENES = {"arm_d": SCENE_ARM_D, "p8f": SCENE_P8F, "ps": SCENE_PS, "ph": SCENE_PH, "p85": SCENE_P85,
-          "p85b": SCENE_P85B, "p85s": SCENE_P85S}
+          "p85b": SCENE_P85B, "p85s": SCENE_P85S, "p85f": SCENE_P85F}
 
 # Training noise switched off for the core (posture, stand-off, board, perception, delay, gains).
 NOMINAL_OVERRIDES = dict(board_pos_noise=0.0, percep_pos_bias=0.0, percep_pos_noise=0.0,
                          percep_axis_noise=0.0, base_z_noise=0.0, base_z_range=None, base_x_noise=0.0,
                          action_delay_steps=None, gain_noise_lin=None, gain_noise_rot=None,
-                         joint_acc_limits_noise=None, has_renderer=False, has_offscreen_renderer=False,
+                         joint_acc_limits_noise=None, target_wall=None, force_guard=None, has_renderer=False, has_offscreen_renderer=False,
                          use_camera_obs=False)
 
 CONTINUOUS = (0, 3, 5)          # j1, j4, j6: unlimited in robosuite and Kortex

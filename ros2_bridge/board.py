@@ -82,7 +82,8 @@ def measure_caps(node, core, prior, frames=20, timeout=20.0):
     """Board pose from the five red caps (core/cap_board.py): mean of N frames on a still
     arm that sees the caps. Returns (p, R, report) or (None, None, reason)."""
     import core.cap_board as CB
-    T_fc = (CB.P_FLANGE_CAM_URDF, CB.R_FLANGE_CAM_URDF)
+    import core.lab_calib as LC
+    points = LC.blob_points(core)
     t0, last, q_prev, poses, errs, fails = time.time(), None, None, [], [], {}
     while len(poses) < frames and time.time() - t0 < timeout:
         rclpy.spin_once(node, timeout_sec=0.05)
@@ -100,8 +101,11 @@ def measure_caps(node, core, prior, frames=20, timeout=20.0):
             continue
         K = np.array(ci.k).reshape(3, 3)
         D = np.array(ci.d) if len(ci.d) else np.zeros(5)
-        T_bc = CB.compose(core.flange_pose_R(q), T_fc)
-        r = CB.board_from_image(CB.img_to_bgr(m), K, D, T_bc, core.btn_offsets, prior)
+        T_bc = CB.compose(core.flange_pose_R(q + LC.JOINT_OFFSET), LC.flange_cam())
+        r = CB.board_from_image(CB.img_to_bgr(m), K, D, T_bc, points, prior, upright_deg=LC.UPRIGHT_DEG)
+        if "fail" not in r:
+            far = LC.too_far(core, T_bc, r["T_base_board"])
+            r = dict(r, fail=far) if far else r
         if "fail" in r:
             fails[r["fail"]] = fails.get(r["fail"], 0) + 1
             continue

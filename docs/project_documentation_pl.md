@@ -8292,7 +8292,9 @@ FK zgodne z Kortexem w pozie pomiarowej (1.0°, 6 mm), więc błąd nie pochodzi
 Dopasowanie do punktów dotyku: obrót kamery ~4.5° wokół osi x kamery i ~2° wokół osi optycznej
 oraz fx ≈ 585 (−10 %); z tą poprawką tablica wychodzi 1.3 cm od pomiaru dotykiem. Poprawka
 wyznaczona z jednej pozy kamery, niezweryfikowana na drugiej i niewpisana do kodu. Do potwierdzenia
-fx: odczyt fabrycznych parametrów modułu wizyjnego (`kortex_poses.py intrinsics`, nieuruchomione).
+fx: odczyt parametrów modułu wizyjnego (`kortex_poses.py intrinsics`, 2026-12-03) dał dla 640×480
+fx 653.68, fy 651.86, dystorsja 0, czyli te same wartości co `camera_info`; fx ≈ 585 z dopasowania
+nie ma potwierdzenia (z jednej pozy fx i odległość są słabo rozróżnialne).
 W pozach dotyku narożnych grzybków położenie końcówek palców z FK różni się od Kortexa o 11–24 mm
 (w pozie środkowego 7.7 mm) — do wyjaśnienia.
 
@@ -8336,7 +8338,7 @@ i tablicą. Minimalne wykonalne odchylenie [°], btn0…btn4:
 | 0.65 | 0 | 0 | 0 | 40 | 30 |
 
 Do ~0.45 m wciśnięcie w granicach 10° jest wykonalne dla wszystkich grzybków; przy wysokiej
-podstawie górne narożne grzybki (btn3, btn4) wymagają 20–40°. Stały próg 20° był więc dla części
+podstawie dolne narożne grzybki (btn3, btn4) wymagają 20–40°. Stały próg 20° był więc dla części
 epizodów niewykonalny, a harmonogram 65→20° w 10M nie czekał na politykę (od ~41° epizody
 dochodziły do horyzontu). Wartości są górnymi oszacowaniami (siatka 5°/45°, skończona liczba
 startów IK).
@@ -8381,6 +8383,145 @@ kontakt z tablicą 85–230, Spot 0. Kąty wciśnięć P85B przy progu 45°: 18�
 
 Config `training/configs/arm_p85k.yaml`: start arm_p85b 166.62M, budżet +20M, kurikulum
 adaptacyjne i podłoga jak w P85A. Kryterium i reguła postępu (≤45° w +6M) jak w P85A.
+
+### 6.91. Lab 2026-12-03: kąt zatrzasku, FK względem Kortexa, kamera
+
+**Zatrzask pod kątem.** Trzy powolne wciśnięcia środkowego grzybka (btn0) z Decka, siła z `kortex_wrench_pub`
+(`logs/hw/2026-12-03/2026-12-03_sila`); kąt między osią chwytaka a osią grzybka, siła wzdłuż osi grzybka:
+
+| kąt [°] | szczyt siły [N] | zatrzask |
+|---|---|---|
+| 3 | 61 | tak |
+| 30 | 43 | tak |
+| 52 | 34 | tak |
+
+Próg 20° przyjęty w P85S/P85A/P85K (6.87) był założeniem i nie ma potwierdzenia w tym pomiarze.
+Druga seria (`2026-12-03_sila2`): cztery wciśnięcia przy 47–52°, pchnięciem i z przesuwaniem palców, szczyt siły
+~30–50 N, wszystkie z zatrzaskiem. Razem 7/7, w tym 5/5 przy 47–52°. Przed zatrzaskiem siła utrzymywała się na
+~20–25 N, więc próg 40 N pominąłby część wciśnięć. Ograniczenia: tylko btn0, sterowanie ręczne. Przy wciśnięciu na wprost
+końcówki palców weszły ~27 mm za szczyt przy skoku ~6 mm, więc tablica lub Spot ustąpiły pod naciskiem.
+
+**Tablica z dotyku.** Środek (0.847, −0.003, 0.461) m, obrót ~5°, rms 9 mm. W trakcie pomiaru ramię
+przeważyło leżącego Spota (dojazd do btn3); btn0 przed i po korekcie różni się o 8 mm.
+
+**FK względem Kortexa.** Różnica pozycji TCP 7 mm przy btn0 i 8–27 mm przy narożnych (do 3.5°). Stałe offsety
+stawów (−0.59, 1.03, −0.32, −0.45, 1.41, 0.10)° zmniejszają ją do 1–5 mm, także w walidacji krzyżowej
+27.11 ↔ 3.12, ale nie poprawiają dwóch póz z 18.11. Offsety niewpisane do mostu.
+
+**Kamera.** Kortex podaje to samo K co `camera_info` (fx 653.68). Z ośmiu póz (`2026-12-03_calib`) tablica
+wychodzi ~2 cm od dotyku z offsetami FK i ~5 cm bez nich; błąd reprojekcji ~5 px, w pozach bocznych większy.
+Poprawka niegotowa do użycia. Środek czerwonej plamy narożnego grzybka nie jest jego szczytem (widać bok).
+
+**Sprostowanie do 6.88.** P85B jechał 27.11 z tablicą z dotyku (bez obrotu), więc pudła ~4 cm przy btn0
+nie tłumaczy kamera; przyczyna niewyjaśniona.
+
+### 6.92. Pierwsze wciśnięcie grzybka przez politykę na sprzęcie i ogranicznik siły (2026-12-03)
+
+**Korekta tablicy.** W `rl_start` FK mostu zawyża pozycję TCP o 20 mm w pionie (łącznie 22.7 mm); offsety stawów
+wyznaczone z samych dotknięć (6.91) zmniejszają błąd do 2.7 mm w pozie spoza dopasowania. W okolicy grzybków błąd
+jest stały (−7, −1, +20) mm, więc tablicę podano w ramie FK: `--board 0.840,-0.004,0.482,-0.0681,0.0035,0.0506`.
+Bieg 27.11 celował przez to ~2 cm za nisko i został przerwany po 43 krokach na btn0; w symulacji (P85B, podstawa
+0.185 m, d=0, limit 700 kroków) btn0 jest wciśnięty do 43. kroku w 3/10 epizodów (mediana 51, maks. 123),
+a komplet w 10/10.
+
+**Bieg** (`run2.csv`, P85B, 8.065 Hz, 138 kroków, nadzór ręczny): btn0 zatrzaśnięty po 9.2 s (szczyt 76 N).
+Przy btn1 palce minęły grzybek o ~5 cm i zaklinowały się przy puszce; siła 128 N, Spot przesunięty, brak zatrzasku.
+btn2 rozpoczęty, bieg zatrzymany. Przyczyna wysokiej siły: w treningu OSC ustępuje pod kontaktem, a sterownik
+labu wykonuje twist sztywno.
+
+**Ogranicznik siły** (`core/force_guard.py`, `--force-limit`, domyślnie 70 N): od 40 N składowa prędkości w stronę
+kontaktu maleje, przy 70 N jest zerowa, ruch od kontaktu i wzdłuż niego pozostaje; od 100 N koniec biegu. Siła z
+`kortex_wrench_pub.py` (40 Hz), filtr działa także między krokami polityki. Bez tematu siły most nie rusza
+(`--force-limit 0` wyłącza; potrzebne na atrapie). Sprawdzony testem jednostkowym, nie na ramieniu. Przy btn1 siła
+rosła z 40 do 100 N w 0.22 s, więc możliwe jest zatrzymanie biegu zamiast samego spowolnienia.
+
+**Drugi bieg** (`run4.csv`, tablica zmierzona ponownie: kamera i dotyk zgodne do 5 mm, 0.5 cm od postoju treningowego,
+ogranicznik siły włączony): przy btn0 palce weszły obok grzybka i oparły się o puszkę i ramię krzyża; szczyt 74 N
+(poprzednio 128 N), siła spadła poniżej 30 N w ~0.15 s, mimo to leżący Spot się przesunął. Ruch ramienia opóźniony
+względem komendy o 120 ms (jeden krok, w zakresie treningu [0, 1]), wzmocnienie 0.95. Podstawa w symulacji jest
+nieruchoma, a na sprzęcie przesuwa się przy siłach zbliżonych do potrzebnych do zatrzasku (30–61 N).
+
+### 6.93. Kalibracja ramienia i kamery na stanowisku (2026-12-03)
+
+Plik `ros2_bridge/core/lab_calib.py` zawiera dwie poprawki wyznaczone z dotknięć grzybków i zdjęć z nadgarstka:
+
+- **Offsety stawów** (−0.46, 1.05, −0.29, −0.41, 1.45, 0.22)°: różnica FK–Kortex spada z maks. 27 mm do 4–9 mm
+  w grupach pominiętych w dopasowaniu (wyjątek: dwie pozy z 18.11, 9 → 11 mm). Most dodaje je do kątów zmierzonych.
+- **Kamera**: obrót ~3.8° i przesunięcie (9, −8, −19) mm względem montażu z URDF; środek czerwonej plamy leży
+  13 mm za szczytem grzybka. Dopasowanie na jednym ustawieniu tablicy.
+
+Błąd położenia btn0 z `cap_probe` względem dotyku (ustawienia nieużyte w dopasowaniu): 48 → 12 mm i 54 → 9 mm
+(3.12), 111 → 29 mm (27.11, inna poza ramienia). Parametry z Kortexa potwierdzają fx 653.68 (6.91).
+
+`cap_probe` i `--board caps` podają tablicę w ramie prawdziwej; wartości z 6.92 (`0.840,…`, `0.816,…`) były podane
+w ramie FK bez offsetów i nie pasują do nowego kodu. Wartość początkowa obrócona o ponad 30° jest ignorowana,
+a wynik obrócony o ponad 30° odrzucany. Atrapa: `--mock` (bez offsetów i ogranicznika siły). Sprawdzone na atrapie
+kinematycznej; nieuruchomione na ramieniu.
+
+**Siła uderzeń polityki w symulacji** (P85B, podstawa 0.185 m, d=1, 10 epizodów, limit 700 kroków): komplet 10/10,
+szczyt siły ramienia na tablicę i grzybki mediana 137 N, maks. 200 N. Spowolnienie akcji do 30 % w odległości 15 cm
+zmniejsza szczyt do 81 N, ale komplet spada do 1/10; do 50 % w odległości 10 cm: komplet 8/10, szczyt bez zmian
+(mediana 136 N, maks. 355 N).
+
+### 6.94. Poprawka atrapy i siła uderzeń polityki z ogranicznikiem (2026-12-03)
+
+Palce zamkniętego chwytaka w `mock_labpy` drgały w kontakcie ze sobą (do 47 rad/s) i szarpały ramieniem do pierwszego
+kontaktu z grzybkiem; są teraz sztywne, a atrapa publikuje siłę kontaktu. Wpływ na serię z 6.86 (85 %) niesprawdzony.
+
+Polityka P85B na tej atrapie (podstawa 0.185–0.205 m, grzybki 0–2, 12 układów, błąd tablicy ±1 cm, limit 40 s na
+grzybek): z ogranicznikiem siły 12/36 wciśnięć, 9/12 biegów przerwanych przez próg 100 N; bez ogranicznika 30/36,
+mediana szczytu siły 114 N. Polityka nie była trenowana z ograniczeniem siły.
+
+### 6.95. Śledzenie tablicy przy przesuwającym się Spocie (2026-12-03)
+
+Skalibrowana kamera nadgarstka wskazała btn0 z różnicą ~6 mm względem palców ustawionych przy grzybku. W trakcie biegów
+polityki co najmniej 4 grzybki nie były widoczne w żadnej klatce, więc kamera ta nie śledzi tablicy w ruchu. Przednie
+kamery leżącego Spota widzą podłogę. Leżącego Spota przesunięto ręką: ruch boczny z obrotem odometria wykryła (różnica
+przewidywanego położenia btn0 względem kamery ~8 mm), przesunięcia do tyłu o ~32 mm nie wykryła wcale. Nacisk na
+grzybek odpycha Spota właśnie do tyłu, więc po wciśnięciu tablicę trzeba mierzyć ponownie. Stojący Spot niesprawdzony.
+
+**Sprawdzenie na pięciu grzybkach** (nowe ustawienie, `touch_caps4.jsonl`): różnica kamera–dotyk 4–6 mm dla btn0
+i 18–24 mm dla narożnych (granica przyjęta przed pomiarem: 15 mm, spełniona tylko dla btn0). Same dotknięcia narożnych
+odbiegają od znanej geometrii tablicy o 7–17 mm. Kamera zawyża skręt tablicy o 5–7° w trzech ustawieniach, ale stała poprawka,
+oceniana na ustawieniu pominiętym w dopasowaniu, pomogła tylko w jednym z trzech, więc nie została wprowadzona.
+
+### 6.96. Ramię P85F: trening w obwiedni mostu (przygotowane 2026-12-03)
+
+Na sprzęcie palce wchodziły obok grzybka, opierały się o puszkę i odpychały Spota (6.92). Do środowiska dodano te same
+ograniczenia, które ma most:
+
+- `target_wall`: punkt chwytu nie wchodzi głębiej niż 2 cm za szczyt bieżącego grzybka, a prędkość w jego stronę jest
+  ograniczona do odstęp / 0.25 s; za ścianą ramię jest wycofywane 5 cm/s;
+- `force_guard`: ogranicznik siły 40–70 N z opóźnieniem 0.1 s; siła powyżej progu kończy epizod jako porażkę;
+- `ForceStopAdaptive`: próg 150 → 80 N, o 5 N w dół tylko przy ≥ 85 % sukcesów w 200 epizodach.
+
+P85B bez treningu w tym środowisku (n=8, h=1200, d∈[0,1], bez progu kończącego):
+
+| wariant | komplet | szczyt siły (mediana) |
+|---|---|---|
+| bez ograniczeń | 8/8 | 132 N |
+| ogranicznik | 8/8 | 113 N |
+| ogranicznik + ściana 3.5 cm | 8/8 | 97 N |
+| ogranicznik + ściana 2 cm | 7/8 | 60 N |
+
+Na atrapie ze sztywnym serwem (12 układów, grzybki 0–2, próg 100 N) sama ściana dała tylko 11/36 → 16/36 wciśnięć:
+ramię w treningu (OSC) ustępuje pod kontaktem bardziej niż sterownik labu, więc wynik treningu trzeba ocenić także tam.
+Config `training/configs/arm_p85f.yaml` (start arm_p85b 166.62M, +6M, kryterium w nagłówku). Test dymny wykonany, trening nieuruchomiony.
+
+### 6.97. Zanik stawów ramienia przy działającym sterowniku Spota (2026-12-03)
+
+Przy włączonym sterowniku Spota `/joint_states` z ramienia zanika na ok. 3,0 s (8 razy w nagraniach 86 s i 50 s). Bez sterownika
+Spota przerw nie było, także z działającym `kortex_wrench_pub` (obserwacje po ~13 s). Przyczyna niepotwierdzona. Most kończy bieg,
+gdy dane stawów są starsze niż 300 ms. Biegi wykonuje się z wyłączonym sterownikiem Spota; na zawodach oba muszą działać razem.
+Szczegóły i sposób sprawdzenia: `docs/PROBLEM_spot_driver_joint_states.md`.
+
+**Pomiar tablicy bez dotyku.** `cap_probe` zakłada, że tablica stoi prosto przed ramieniem (tolerancja obrotu 2°) i odrzuca pomiar
+z ponad 55 cm od środkowego grzybka. Błąd narożnych względem dotyku: 17 → 13 mm (3.12, 14:00) i 15 → 12 mm (3.12, 16:29); środkowego
+17 → 13 mm i 9 → 6 mm. Z 35–50 cm błąd środkowego wynosił 6–19 mm, z 66 cm (27.11) 38 mm. Skręt pozostaje zawyżony o 3–5°.
+
+**Bieg P85B po kalibracji** (`run6.csv`, 2026-12-03, ściana 2 cm, ogranicznik siły, 74 kroki): 0 zatrzaśniętych grzybków. Oznaczenia
+„pressed” w csv zadano ręcznie po nietrafieniach (po 47 i 25 krokach), więc nie są wciśnięciami. Według danych mostu chwytak mijał
+btn0 i btn1 o 3–4 cm. Siła dochodziła do 69 N; między pomiarami przed biegiem i po nim tablica zmieniła położenie o 39 mm w bok.
 
 ## 7. Napotkane problemy techniczne i rozwiązania
 

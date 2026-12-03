@@ -482,7 +482,8 @@ lab /joint_states (j1/j4/j6 in [0, 2pi), velocities present)
   inside the P85B envelope. Cap spacing by tape (23 / 32 cm) matches the model.
 - Camera with URDF extrinsic and `camera_info` K: centre cap ~8 cm too far, ~6 cm too low. FK
   agrees with Kortex (1.0 deg, 6 mm). Fit to the touch points: ~4.5 deg + ~2 deg camera rotation
-  and fx ~585 instead of 654; one pose only, not validated, not in code.
+  and fx ~585 instead of 654; one pose only, not validated, not in code. Kortex reports the same
+  K as camera_info (fx 653.68 at 640x480, read 2026-12-03), so fx ~585 is unconfirmed.
 - P85B on hardware (0/5, ~12 s): twist executed faithfully (gain 0.93–0.98, cos 0.99, ~1 step lag),
   so the mock's twist-path suspicion is refuted. btn0 missed ~4 cm to the side with 27–50 N contact;
   96 N at the stop with the grip point inside the cap housings — the virtual wall does not cover them.
@@ -495,7 +496,7 @@ lab /joint_states (j1/j4/j6 in [0, 2pi), velocities present)
 
 An IK search (front branch, tilt 0–60 deg in 5 deg steps, azimuth in 45 deg steps, collision-free,
 fingertips on the cap) gives the minimum feasible gripper-axis tilt per cap and base height.
-Up to ~0.45 m every cap can be pressed within 10 deg; with a high base the upper corner caps need
+Up to ~0.45 m every cap can be pressed within 10 deg; with a high base the lower corner caps need
 20–40 deg (btn3/btn4: 15/40 at 0.50, 20/20 at 0.55, 40/25 at 0.60, 40/30 at 0.65). A global 20 deg
 rule was therefore infeasible in part of the episodes, and the fixed 65→20 deg schedule of P85S
 outran the policy. P85A (from arm_p85b 166.62M, +20M budget) adds a per-cap floor (map minimum
@@ -516,6 +517,81 @@ alignment only at a successful press; the potential pays for lining the axis up 
 leaves the optimal policy unchanged. On P85B at a 45 deg threshold the episode return is dominated
 by the action-rate penalty (~1000–1200 per episode), so k = 10 (Σ 2–5 per episode) was too small.
 Start arm_p85b 166.62M, +20M, criterion and progress rule as P85A.
+
+### 8.8 Lab 2026-12-03: latch angle, FK vs Kortex, camera (PL 6.91)
+
+- Slow manual presses of btn0 latched at 3, 30 and 52 deg between gripper and cap axis (peak axial force
+  61, 43, 34 N). Four more presses at 47-52 deg, pushing and sliding, also latched (~30-50 N): 7/7 in total,
+  5/5 at 47-52 deg; btn0 only, manual control. A 40 N detection threshold would miss some of them. The 20 deg target of
+  P85S/P85A/P85K was an assumption and is not supported by this measurement.
+- In the head-on press the fingertips went ~27 mm past the cap top (stroke ~6 mm): the board or Spot gave way.
+- Training FK vs Kortex TCP: 7 mm at btn0, 8–27 mm (up to 3.5 deg) at the corner caps. Constant joint offsets
+  reduce this to 1–5 mm, also across sessions, but not for two poses of 18.11; not in the bridge.
+- Camera over eight poses: board ~2 cm from the touch fit with the FK offsets, ~5 cm without; not ready for use.
+- P85B on 27.11 already used the touch-measured board, so the ~4 cm miss at btn0 is not a camera error.
+
+### 8.9 First cap pressed by the policy on hardware; force limit (PL 6.92)
+
+- Bridge FK reads the TCP 20 mm too high at rl_start (22.7 mm total); joint offsets fitted on touches only cut this
+  to 2.7 mm at that unseen pose. The board was therefore given in the FK frame. The 27.11 run aimed ~2 cm low and was
+  stopped after 43 steps at btn0; in simulation (P85B, base 0.185 m, d=0, 700-step cap) btn0 is pressed by step 43 in
+  3/10 episodes (median 51, max 123) and all five in 10/10.
+- Run 2026-12-03 (P85B, 8.065 Hz, 138 steps): btn0 latched after 9.2 s (76 N peak). At btn1 the fingers passed ~5 cm
+  beside the cap and wedged against its box: 128 N, Spot pushed away, no latch.
+- The training OSC yields to contact, the lab driver does not. Added a force limit (`--force-limit`, default 70 N):
+  from 40 N the velocity into the contact is reduced, at 70 N it is zero, at 100 N the run ends. Unit-tested only.
+
+- Second run with the force limit (board re-measured, camera and touch within 5 mm): at btn0 the fingers entered beside the
+  cap and pushed on the box; peak 74 N (128 N before), but the lying Spot still slid. Arm motion lags the command by 120 ms
+  (one step, inside the training range), gain 0.95. The simulated base is fixed; the real one slides at forces close to
+  those needed for latching (30-61 N).
+
+### 8.10 Arm and wrist-camera calibration on the lab robot (PL 6.93)
+
+- Joint offsets (max 1.45 deg) reduce the training-FK vs Kortex TCP error from up to 27 mm to 4-9 mm in held-out groups
+  (two poses of 18.11: 9 -> 11 mm).
+- Camera mount correction (~3.8 deg, ~2 cm) fitted on one board placement; btn0 error vs touch on held-out placements
+  48 -> 12 mm and 54 -> 9 mm, and 111 -> 29 mm on another day. In `core/lab_calib.py`; tested on the mock only.
+- In simulation (P85B, base 0.185 m, d=1, 10 episodes, 700-step cap) all five caps are pressed in 10/10, with peak arm
+  force on the board of 137 N (median), 200 N (max). Scaling actions to 30 % within 15 cm lowers the peak to 81 N, but success to 1/10;
+  50 % within 10 cm gives 8/10 with no lower peak (136 N median, 355 N max).
+
+### 8.11 Policy impact force with the force limit on the mock (PL 6.94)
+
+- P85B, base 0.185-0.205 m, caps 0-2, 12 layouts, board error +-1 cm: with the force limit 12/36 pressed, 9/12 runs ended by the
+  100 N stop; without it 30/36 at 114 N median peak. The policy was never trained under a force limit.
+- The mock's closed fingers chattered (up to 47 rad/s) and dragged the arm until first contact; they are rigid now.
+
+### 8.12 Tracking the board when Spot moves (PL 6.95)
+
+- Calibrated wrist camera: btn0 within ~6 mm of the fingertips. During policy runs four or more caps were in view in 0 % of frames,
+  so it cannot track the board in motion; the front cameras of the lying Spot see the floor.
+- Lying Spot pushed by hand: odometry follows a sideways shift with yaw (~8 mm residual) but misses a 32 mm backward shift,
+  the direction in which a press pushes it. The board has to be re-measured after a press. Standing Spot not tested.
+
+- All five caps on a new placement: camera vs touch 4-6 mm at btn0, 18-24 mm at the corners (limit set beforehand 15 mm: met only
+  at btn0). The corner touches themselves deviate 7-17 mm from the known layout. The camera overestimates the board yaw by 5-7 deg
+  in three placements; a constant correction, judged on the held-out placement, helped in one of three and was not adopted.
+
+### 8.13 Arm P85F: training inside the bridge's envelope (PL 6.96, prepared)
+
+- The env now has the bridge's constraints: a wall 2 cm behind the target cap, the 40-70 N force limit with 0.1 s delay, and a
+  contact-force threshold that ends the episode (150 -> 80 N, adaptive). P85B zero-shot (n=8, h=1200): peak force median 132 N
+  without constraints (8/8), 113 N with the force limit (8/8), 60 N with the 2 cm wall as well (7/8).
+- On the mock with its stiff servo the wall alone gave only 11/36 -> 16/36 presses: the training OSC yields more than the lab
+  driver, so the trained policy has to be checked there too. Smoke-tested, not trained yet.
+
+### 8.14 Arm joint states drop out while the Spot driver runs (PL 6.97)
+
+- With the Spot driver on, the arm's `/joint_states` stop for about 3.0 s (8 times in recordings of 86 s and 50 s); with it off no gaps were
+  seen, also with `kortex_wrench_pub` running (~13 s each). Cause not confirmed. The bridge ends a run when joint data are older than 300 ms.
+
+- Board measurement without touching: the fit assumes an upright board (2 deg tolerance) and rejects views from more than 55 cm. Corner error vs
+  touch 17 -> 13 mm and 15 -> 12 mm, centre 17 -> 13 and 9 -> 6 mm (two placements). Centre-cap error 6-19 mm at 35-50 cm, 38 mm at 66 cm.
+
+- P85B run after the calibration (2026-12-03, 2 cm wall, force limit, 74 steps): no cap latched. The "pressed" marks in the csv were set by hand
+  after misses. By the bridge's own data the gripper passed btn0 and btn1 at 3-4 cm; up to 69 N. The board had moved 39 mm sideways between the
+  measurements before and after the run.
 
 ## 9. Negative results worth reporting
 

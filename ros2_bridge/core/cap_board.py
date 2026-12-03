@@ -34,6 +34,7 @@ R_FLANGE_EEL = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
 P_FLANGE_CAM_URDF = R_FLANGE_EEL @ P_EEL_CAM
 R_FLANGE_CAM_URDF = R_FLANGE_EEL @ R_EEL_CAM
 
+MAX_TILT_DEG = 30.0           # arm faces an upright board
 CAP_RADIUS = 0.020           # visible red disc [m], for the blob size gate
 HUE_LO, HUE_HI = 10, 170     # red = H <= HUE_LO or H >= HUE_HI (OpenCV H 0..179)
 
@@ -161,8 +162,24 @@ def _search(blobs, offsets, K, D, T_cam_prior, max_err_px, min_caps, n_blobs=8):
     return None if best is None else best[1:]
 
 
+def _refine_upright(K, D, T_base_cam, pts, caps, uv, T, sigma_deg, sigma_px=3.0):
+    """Pose refined with the prior that the board stands upright facing the arm (R = I within sigma_deg).
+    Seen head-on the caps fix the position well but the turn poorly (5-7 deg too much on 2026-12-03)."""
+    from scipy.optimize import least_squares
+    T_cb = inv(*T_base_cam)
+    P = np.asarray(pts, dtype=np.float64)[caps]
+
+    def res(y):
+        Tc = compose(T_cb, (y[:3], cv2.Rodrigues(y[3:])[0]))
+        pr = cv2.projectPoints(P, cv2.Rodrigues(Tc[1])[0], Tc[0], K, D)[0].reshape(-1, 2)
+        return np.r_[(pr - uv).ravel() / sigma_px, y[3:] / np.radians(sigma_deg)]
+    y = least_squares(res, np.r_[T[0], cv2.Rodrigues(T[1])[0].ravel()], x_scale="jac").x
+    err = np.linalg.norm(res(y)[:2 * len(caps)].reshape(-1, 2) * sigma_px, axis=1)
+    return (y[:3], cv2.Rodrigues(y[3:])[0]), err
+
+
 def board_from_image(bgr, K, D, T_base_cam, offsets, prior, gate_px=120.0,
-                     max_err_px=4.0, min_caps=4):
+                     max_err_px=8.0, min_caps=4, upright_deg=None):
     """One frame -> dict(T_base_board, err_px, caps, blobs, uv_pred) or dict(fail=reason).
     offsets: [5,3] cap tops in the board frame; prior: (p, R) board in base."""
     T_cam_base = inv(*T_base_cam)
@@ -171,10 +188,9 @@ def board_from_image(bgr, K, D, T_base_cam, offsets, prior, gate_px=120.0,
     blobs = find_blobs(red_mask(bgr))
     res = dict(blobs=blobs, uv_pred=uv_pred)
     match = associate(blobs, uv_pred, z_pred, K, gate_px)
-    if len(match) < min_caps:
-        return dict(res, fail=f"{len(match)}/5 caps matched ({len(blobs)} red blobs)")
     caps = sorted(match)
-    while True:
+    err = np.array([np.inf])
+    while len(match) >= min_caps:
         obj = offsets[caps].astype(np.float64)
         img = np.array([blobs[match[i]][:2] for i in caps], dtype=np.float64)
         r = _pnp(obj, img, K, D, T_cam_prior)
@@ -187,10 +203,17 @@ def board_from_image(bgr, K, D, T_base_cam, offsets, prior, gate_px=120.0,
     if err.max() > max_err_px:
         alt = _search(blobs, offsets, K, D, T_cam_prior, max_err_px, min_caps)
         if alt is None:
-            return dict(res, fail=f"reprojection {err.max():.1f} px > {max_err_px} (caps {caps})")
+            return dict(res, fail=(f"{len(match)}/5 caps matched ({len(blobs)} red blobs)" if len(match) < min_caps
+                                   else f"reprojection {err.max():.1f} px > {max_err_px} (caps {caps})"))
         T_cam_board, err, caps, match = alt
         res["searched"] = True
     T = compose(T_base_cam, T_cam_board)
+    if upright_deg:
+        uv = np.array([blobs[match[i]][:2] for i in caps], dtype=np.float64)
+        T, err = _refine_upright(K, D, T_base_cam, offsets, caps, uv, T, upright_deg)
+    tilt = rot_err_deg(T[1], np.eye(3))
+    if tilt > MAX_TILT_DEG:                      # the cross looks the same every 90 deg
+        return dict(res, fail=f"board turned by {tilt:.0f} deg: wrong cap assignment")
     return dict(res, T_base_board=T, err_px=err, caps=caps,
                 uv_obs={i: blobs[match[i]][:2] for i in caps})
 
