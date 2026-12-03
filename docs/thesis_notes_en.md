@@ -593,6 +593,9 @@ Start arm_p85b 166.62M, +20M, criterion and progress rule as P85A.
   after misses. By the bridge's own data the gripper passed btn0 and btn1 at 3-4 cm; up to 69 N. The board had moved 39 mm sideways between the
   measurements before and after the run.
 
+- P85F tools: `training/run_p85f.sh` and `training/eval_p85f.py`. P85B baseline in the P85F scene (n=8 per height, h=2000, d=0, 80 N stop): 6/8, 5/8, 7/8
+  at base 0.20, 0.40, 0.62 m.
+
 ## 9. Negative results worth reporting
 
 | hypothesis / intervention | outcome | PL |

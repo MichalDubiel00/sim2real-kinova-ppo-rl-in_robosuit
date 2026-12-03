@@ -8523,6 +8523,9 @@ z ponad 55 cm od środkowego grzybka. Błąd narożnych względem dotyku: 17 →
 „pressed” w csv zadano ręcznie po nietrafieniach (po 47 i 25 krokach), więc nie są wciśnięciami. Według danych mostu chwytak mijał
 btn0 i btn1 o 3–4 cm. Siła dochodziła do 69 N; między pomiarami przed biegiem i po nim tablica zmieniła położenie o 39 mm w bok.
 
+**P85F: uruchomienie i ocena.** `training/run_p85f.sh` (start, wznowienie, stan, stop) oraz `training/eval_p85f.py` (kryterium z nagłówka configu).
+Punkt odniesienia P85B w scenie P85F (n=8 na wysokość, h=2000, d=0, próg 80 N): 6/8, 5/8, 7/8 przy podstawie 0.20, 0.40, 0.62 m.
+
 ## 7. Napotkane problemy techniczne i rozwiązania
 
 Ta sekcja dokumentuje problemy implementacyjne — materiał do rozdziału o implementacji.
