@@ -86,6 +86,12 @@ class ButtonBoardEnv(ManipulationEnv):
                              press does not count; None = off
         target_wall:         dict(margin, t_brake) or None: virtual wall `margin` [m] behind the target cap's top,
                              as in the bridge; speed toward it is capped at gap / t_brake (docs 6.96)
+        slow_zone:           dict(radius, v) or None: grip-point speed capped at v [m/s] within radius [m] of the
+                             target cap's top, as in the bridge (docs 6.101)
+        board_slip:          dict(force=[lo, hi], step=[lo, hi], max, delay=[lo, hi]) or None: a contact force above
+                             a per-episode threshold [N] shifts the board horizontally along the push by `step` [m]
+                             (Spot sliding, at most `max` in total); the target observation follows the shift
+                             `delay` control steps later (camera tracking, docs 6.101)
         force_guard:         dict(lo, hi, stop, delay) or None: the bridge's contact force limit; motion into the
                              contact is scaled down from lo to hi [N], `stop` ends the episode as a failure,
                              delay [s] = wrench + driver dead time
@@ -204,6 +210,8 @@ class ButtonBoardEnv(ManipulationEnv):
         target_wall=None,
         force_guard=None,
         force_trip_cost=25.0,
+        slow_zone=None,
+        board_slip=None,
         **kwargs,
     ):
         self.use_object_obs = use_object_obs
@@ -230,6 +238,10 @@ class ButtonBoardEnv(ManipulationEnv):
         self.target_wall = None if target_wall is None else dict(target_wall)
         self.force_guard = None if force_guard is None else dict(force_guard)
         self.force_trip_cost = float(force_trip_cost)
+        self.slow_zone = None if slow_zone is None else dict(slow_zone)
+        self.board_slip = None if board_slip is None else dict(board_slip)
+        self._slip_off = np.zeros(3)
+        self._slip_seen = np.zeros(3)
         self._rob_geom = None
         self._reset_force()
         self._cap_hold = None
@@ -648,6 +660,15 @@ class ButtonBoardEnv(ManipulationEnv):
             self._geom_to_btn[self._cap_geom_ids[i]] = i
             self._geom_to_btn[self.sim.model.geom_name2id(
                 f"btn{i}_base_collision")] = i
+        # Bodies moved by board_slip, with their compiled positions
+        self._slip_bodies = [self.sim.model.body_name2id(o.root_body)
+                             for o in [self._board_obj] + self._button_objs]
+        self._slip_geoms = [self.sim.model.geom_name2id("wall_panel")]
+        self._slip_body0 = self.sim.model.body_pos[self._slip_bodies].copy()
+        self._slip_geom0 = self.sim.model.geom_pos[self._slip_geoms].copy()
+        root = self.sim.model.body_rootid
+        self._board_geom = np.array([root[self.sim.model.geom_bodyid[g]] in self._slip_bodies
+                                     or g in self._slip_geoms for g in range(self.sim.model.ngeom)])
         eef_site_id = self.robots[0].eef_site_id[arm]
         self._eef_site_name = self.sim.model.site_id2name(eef_site_id)
 
@@ -691,6 +712,7 @@ class ButtonBoardEnv(ManipulationEnv):
 
         self._rob_geom = None            # the model may be new after a hard reset
         self._reset_force()
+        self._reset_slip()
         # Reset shaping state (reward v2)
         self._prev_dist = None
         self._prev_target = None
@@ -727,7 +749,7 @@ class ButtonBoardEnv(ManipulationEnv):
             eef = obs_cache.get(f"{pf}eef_pos", np.zeros(3))
             tgt = self.sim.data.site_xpos[self._btn_top_ids[self._target_btn()]]
             noise = np.random.normal(0.0, self.percep_pos_noise, size=3)
-            return (tgt - eef) + self._bias_pos + noise
+            return (tgt - self._slip_off + self._slip_seen - eef) + self._bias_pos + noise
 
         @sensor(modality="object")
         def target_distance(obs_cache):
@@ -859,6 +881,55 @@ class ButtonBoardEnv(ManipulationEnv):
             return p["f_peak"] + (p["f_after"] - p["f_peak"]) * (x - p["x_peak"]) / p["snap_width"]
         return p["f_after"]
 
+    def _set_slip(self, off):
+        self._slip_off = np.asarray(off, dtype=np.float64)
+        if getattr(self, "_slip_bodies", None) is None:
+            return
+        self.sim.model.body_pos[self._slip_bodies] = self._slip_body0 + self._slip_off
+        self.sim.model.geom_pos[self._slip_geoms] = self._slip_geom0 + self._slip_off
+        self.sim.forward()
+
+    def _board_push(self):
+        """Contact force of the arm and gripper on the board, buttons and wall [N]."""
+        m, d = self.sim.model._model, self.sim.data._data
+        if self._rob_geom is None:
+            self._update_force()
+        F, f6 = np.zeros(3), np.zeros(6)
+        for i in range(d.ncon):
+            c = d.contact[i]
+            r1, r2 = self._rob_geom[c.geom1], self._rob_geom[c.geom2]
+            if r1 != r2 and self._board_geom[c.geom2 if r1 else c.geom1]:
+                mujoco.mj_contactForce(m, d, i, f6)
+                F += (1 if r1 else -1) * (c.frame.reshape(3, 3).T @ f6[:3])
+        return F
+
+    def _reset_slip(self):
+        b = self.board_slip
+        self._set_slip(np.zeros(3))
+        self._slip_hist = [np.zeros(3)]
+        self._slip_seen = np.zeros(3)
+        if b is not None:
+            self._slip_f = float(np.random.uniform(*b["force"]))
+            d = b.get("delay", [0, 0])
+            self._slip_delay = int(np.random.randint(d[0], d[1] + 1))
+            self._slip_cool = 0
+
+    def _step_slip(self):
+        """Spot sliding: once per control step, after physics (docs 6.101)."""
+        b = self.board_slip
+        F = self._board_push()
+        h = np.array([F[0], F[1], 0.0])
+        self._slip_cool = max(self._slip_cool - 1, 0)
+        if (np.linalg.norm(F) >= self._slip_f and np.linalg.norm(h) > 1e-6 and self._slip_cool == 0
+                and np.linalg.norm(self._slip_off) < b["max"]):
+            off = self._slip_off + h / np.linalg.norm(h) * np.random.uniform(*b["step"])
+            n = np.linalg.norm(off)
+            self._set_slip(off * min(1.0, b["max"] / n))
+            self._slip_cool = 2              # one slide per event, not one per step
+        self._slip_hist.append(self._slip_off.copy())
+        self._slip_hist = self._slip_hist[-(self._slip_delay + 1):]
+        self._slip_seen = self._slip_hist[0]
+
     def _reset_force(self):
         self._force = np.zeros(3)            # low-passed contact force on the arm [N]
         self._force_peak = 0.0
@@ -901,6 +972,13 @@ class ButtonBoardEnv(ManipulationEnv):
             x = float(self.sim.data.site_xpos[site][0])
             gap = float(self.sim.data.site_xpos[self._btn_top_ids[self._target_btn()]][0]) + self.target_wall["margin"] - x
             t[0] = min(t[0], gap / self.target_wall["t_brake"] if gap > 0 else -0.05)      # behind it: drift back out
+        z = self.slow_zone
+        if z is not None and getattr(self, "_btn_top_ids", None) is not None and not all(self._pressed):
+            dist = np.linalg.norm(self.sim.data.site_xpos[self._btn_top_ids[self._target_btn()]]
+                                  - self.sim.data.site_xpos[site])
+            nl = float(np.linalg.norm(t[:3]))
+            if dist < z["radius"] and nl > z["v"]:
+                t[:3] *= z["v"] / nl
         g = self.force_guard
         if g is not None and self._force_hist:
             F = self._force_hist[0]
@@ -939,7 +1017,7 @@ class ButtonBoardEnv(ManipulationEnv):
             lim_v, lim_a = self.joint_vel_limits, self.joint_acc_limits
             tw = getattr(self, "eef_twist_limits", None)
             robots = getattr(self, "robots", None)
-            safe = self.target_wall is not None or self.force_guard is not None
+            safe = self.target_wall is not None or self.force_guard is not None or self.slow_zone is not None
             arm_ok = not ((lim_v is None and lim_a is None and tw is None and not safe) or not robots or
                           getattr(robots[0], "_ref_joint_vel_indexes", None) is None)
             if arm_ok:
@@ -1259,6 +1337,8 @@ class ButtonBoardEnv(ManipulationEnv):
     def _post_action(self, action):
         """Terminate the episode once all buttons are pressed (reward v2):
         the completion bonus is a terminal reward, no post-success loitering."""
+        if self.board_slip is not None:
+            self._step_slip()
         reward, done, info = super()._post_action(action)
         success = self._check_success()
         if self._force_trip and not success:
@@ -1268,6 +1348,7 @@ class ButtonBoardEnv(ManipulationEnv):
             done = True
         info["is_success"] = bool(success)
         info["force_peak"], info["force_trip"] = float(self._force_peak), bool(self._force_trip)
+        info["slip"] = float(np.linalg.norm(self._slip_off))
         return reward, done, info
 
     def _check_spot_collision(self):

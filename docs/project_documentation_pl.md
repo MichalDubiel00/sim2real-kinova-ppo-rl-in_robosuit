@@ -8526,6 +8526,92 @@ btn0 i btn1 o 3–4 cm. Siła dochodziła do 69 N; między pomiarami przed biegi
 **P85F: uruchomienie i ocena.** `training/run_p85f.sh` (start, wznowienie, stan, stop) oraz `training/eval_p85f.py` (kryterium z nagłówka configu).
 Punkt odniesienia P85B w scenie P85F (n=8 na wysokość, h=2000, d=0, próg 80 N): 6/8, 5/8, 7/8 przy podstawie 0.20, 0.40, 0.62 m.
 
+### 6.98. P85F: wynik treningu (2026-12-04)
+
+Trening na PC (16 envów, 326 kroków/s) do 172.62M. Próg siły zszedł ze 150 do 105 N już na 167.85M i dalej się nie zmienił (sukces 0.76–0.80
+w treningu, potrzebne 0.85), więc docelowe 80 N nie zostało osiągnięte. Ocena: n=100 na wysokość, horyzont 2000, d=0, próg 80 N, scena P85F:
+
+| podstawa [m] | P85F sukces | P85B sukces | P85F mediana szczytu siły [N] | P85B | P85F kontakt ze Spotem | P85B |
+|---|---|---|---|---|---|---|
+| 0.20 | 75 | 49 | 61 | 59 | 1 | 5 |
+| 0.40 | 67 | 59 | 71 | 67 | 1 | 1 |
+| 0.62 | 54 | 48 | 74 | 82 | 2 | 0 |
+
+**Kryterium niespełnione** (sukces ≥ 90/100 i mediana siły ≤ 60 N na każdej wysokości). Na sztywnej atrapie (12 biegów po btn0–btn2, podstawa
+0.185–0.205 m, ściana 2 cm, ogranicznik siły, stop 100 N, limit 40 s na grzybek): P85F 28/36 wciśnięć i 5/12 biegów przerwanych siłą,
+P85B 16/36 i 8/12. Dwa biegi pełnego mostu ROS na atrapie: po 3/3 grzybki zatrzaśnięte, szczyt 45–47 N; w jednym btn0 został wciśnięty przypadkowo,
+gdy celem był btn1. Atrapa ma nieruchomą podstawę, więc przesuwania Spota nie odtwarza. Model: `models/arm_p85f.zip`, scena `p85f` w GUI.
+
+### 6.99. Górne narożne grzybki: zatrzask, siła, przesunięcie Spota (2026-12-04)
+
+Wciśnięcia ręczne z Decka, Spot leżący (`logs/hw/2026-12-04/2026-12-04_narozne`, 349 s): 5 na btn1 (prawy górny) i 6 na btn2 (lewy górny), wszystkie
+z zatrzaskiem według operatora; w 7 przypadkach na nagraniu widać odblokowywanie ręką. Kąt chwytaka do osi grzybka (błąd ok. 5°): btn1 59, 33, 61, 73, 22°,
+btn2 31, 29, 48, 48, 10, 61°. Razem z btn0 (6.91) zatrzask działa do ok. 70°.
+
+**Siła.** Wiarygodna tylko w trzech wciśnięciach: 25, 24 i 19 N. W pozostałych ośmiu (9–13 N) łokieć był prawie wyprostowany (j3 w granicach ok. ±7°,
+najmniejsza wartość osobliwa jakobianu ≤ 0.02) i estymata siły Kortexa jest tam zaniżona. W biegach polityki 3.12 j3 wynosił od −144° do −73°, więc
+ogranicznik siły w moście pracował poza tym obszarem.
+
+**Przesunięcia.** (1) 126–129 s: podczas płynnego ruchu (prawdopodobnie zapisana pozycja) palce zaczepiły o btn1, siła wzrosła do ok. 84 N, potem palce się
+ześlizgnęły; tablica względem ramienia przesunęła się o ok. 11 mm. (2) 145–149 s, pierwsze wciśnięcie btn2: ok. 25 mm w bok przy tej samej pozycji ramienia.
+Przesuwa się też tło, więc ruszył się Spot, a nie sama tablica.
+
+**Wykrywanie grzybków.** „Measure” nie znalazł tablicy (12:34): w innym świetle odcień grzybków wypadał poza próg. Nowe progi (H ≤ 6 lub ≥ 160, S ≥ 110,
+V ≥ 25) znajdują tablicę na 23/23 zapisanych obrazach z 3.12 i 4.12 (poprzednie 19/23).
+
+**Ocena ustawienia Spota.** „Measure” porównuje zmierzoną tablicę z zakresem treningu (`ObsCore.placement`: odległość, bok, wysokość) i pokazuje w GUI „OK”
+albo potrzebne przesunięcie Spota. Granica skrętu 10° jest przyjęta, nie zmierzona (w treningu tablica nie była obracana). „OK” oznacza warunki jak w treningu,
+a nie gwarancję wciśnięcia. Lista czynności przed biegiem: `docs/CHECKLISTA_bieg.md`.
+
+### 6.100. Pierwsze biegi P85F na sprzęcie (2026-12-04)
+
+**run2** (kolejność 0–4, 40 s): zatrzaśnięte btn0 (19 s) i btn1 (3 s) według operatora; btn2–btn4 nie, choć w csv mają znacznik „pressed” (zadany ręcznie).
+Ramię wykonywało ok. 94 % zadanej prędkości. **run3** (27 s, 0 wciśnięć) jest nieważny: most zadawał ok. 0.19 m/s, a ramię jechało z 21 % prędkości
+z run2 i szarpało. Prawdopodobna przyczyna: niezablokowany Steam Deck wysyłający równolegle zerowe komendy. Symulacja zer przy 20 Hz daje 20 % prędkości
+i podobny rytm; bez nagrania tematu komend nie jest to potwierdzone.
+
+**Bieg o 13:19** (`run3_1319.csv`, bag `2026-12-04_2118_p85f`; nadpisał `run3.csv` z biegu nieważnego): btn0 niewciśnięty przez 30 s, zatrzymany ręcznie.
+Komendy wykonane w ok. 94 %. Tablica stała tam, gdzie zakładał most (środkowy grzybek do ok. 1 cm, z kamery), więc pudła nie wynikają z pomiaru. Polityka
+przez cały czas jechała z ok. 0.19 m/s: 18 przejść bliżej niż 5 cm od grzybka, zwykle 1–4 cm obok osi. Raz (20.2 s) palce trafiły w środek, ale się z niego
+zsunęły (33 N, bez zatrzasku). Dwa razy oparły się o obudowę obok grzybka (12 s: 65 N, 26 s: 61 N); po drugim razie tablica względem ramienia przesunęła
+się o ok. 2.5 cm w bok (Spot się zsunął). Ogranicznik siły zeruje nacisk dopiero przy 70 N, więc temu nie zapobiegł.
+
+Na sztywnej atrapie ten sam model wcisnął btn0 w 9/9 prób (limit 30 s, mediana 6.3 s, maks. 18.2 s); z błędem pomiaru ±15 mm lub skrętem 4–7° 6–9 z 9,
+z przyciskiem 35 N 8/8. Atrapa jest więc łatwiejsza od sprzętu, a przyczyna różnicy nie jest ustalona.
+
+### 6.101. Śledzenie tablicy kamerą w ruchu, ślizg Spota i strefa wolna – P85G (2026-12-05)
+
+**Powód.** W biegu z 4.12 (13:19) położenie tablicy mierzono raz przed biegiem. Oparcie się chwytaka o obudowę przy 61–65 N przesunęło leżącego Spota o ok. 2,5 cm, a polityka dalej celowała w pozycję sprzed przesunięcia. Podobne podejście innego zespołu (percepcja w pętli, trening z ruchomością Spota) wskazało kierunek: kamera nie wchodzi do polityki, ale na bieżąco aktualizuje położenie celu względem ramienia.
+
+**Śledzenie (`ros2_bridge/core/cap_track.py`).** Filtr Kalmana na przesunięciu tablicy d w układzie bazy ramienia; obrót pozostaje z pomiaru początkowego. Każda klatka z kamery nadgarstka koryguje d na podstawie widocznych czerwonych grzybków (często jednego). Znacznik czasu obrazu to chwila publikacji, nie wykonania zdjęcia, więc pozycję kamery liczy się ze stawów sprzed LAG = 0,24 s (dopasowanie na bagach z 4.12). Model dryfu 0,008 m/√s; przy 0,02 pojedynczy grzybek pozwalał filtrowi uciec o 5 cm wzdłuż promienia widzenia w 0,3 s. Przesunięcie ograniczone do 6 cm.
+
+Weryfikacja offline na bagach z 4.12:
+- nagranie kontrolne: odcinki z jednym grzybkiem w granicach 3 mm od pomiaru wielu klatek;
+- bieg 13:19: zgodność z dopasowaniem okienkowym do ok. 1 cm, grzybki użyte w ok. 90 % klatek; ślizg Spota (60 N, 26,5 s) widoczny po ≤ 0,5 s jako −21…−22 mm (dopasowanie okienkowe −24 mm);
+- przez cały bieg tablica znajdowała się 1,2–1,8 cm wyżej, niż wskazał pomiar początkowy;
+- ścieżka mostu (`board.track_step`) daje te same wartości; ok. 5 ms na klatkę.
+
+W moście: `--board caps --track`. Pełny test przez ROS nie został wykonany (bag zawiera tylko obraz skompresowany, most czyta surowy `/kinova_color`).
+
+**Środowisko.** Dwie nowe opcje, domyślnie wyłączone:
+- `board_slip`: siła nacisku ramienia na tablicę, przyciski lub ścianę powyżej progu losowanego na epizod z 35–65 N (pomiary ślizgu leżącego Spota) przesuwa tablicę poziomo wzdłuż nacisku o 5–15 mm, łącznie najwyżej 4 cm; obserwacja celu nadąża z opóźnieniem 2–4 kroków (0,25–0,5 s, jak śledzenie);
+- `slow_zone`: prędkość punktu chwytu ograniczona w promieniu od przycisku docelowego; ten sam filtr w moście (`--slow-zone`, domyślnie z konfiguracji sceny).
+
+**P85F zero-shot w nowej obwiedni** (n=20 na wysokość, h=2000, d=0, próg siły 80 N; podstawa 0,20 / 0,40; próg przed biegiem: ≥ 50 % sukcesu):
+
+| wariant | 0,20 | 0,40 |
+|---|---|---|
+| bez zmian | 15/20 | 15/20 |
+| tylko ślizg | 15/20 | 16/20 |
+| ślizg + strefa 0,06 m/s, 8 cm | 3/20 | 6/20 |
+| ślizg + strefa 0,08 m/s, 5 cm | 8/20 | 13/20 |
+| ślizg + strefa 0,10 m/s, 5 cm | 10/20 | 18/20 |
+
+Sam ślizg nie pogarsza P85F; strefa wolna tak. Wybrano 0,10 m/s w promieniu 5 cm.
+
+**Kryterium P85G** (zapisane przed biegiem; n=100, h=2000 przy 8,065 Hz, d=0, start rl_start, env P85G ze ślizgiem i strefą, próg siły 80 N; podstawa 0,20, 0,40, 0,62): sukces ≥ 90/100 na każdej wysokości; mediana szczytowej siły ≤ 60 N; kontakt ze Spotem ≤ 5/100; mediana kroków do sukcesu ≤ 800. Raportowane, bez wpływu na ocenę: d=1, ten sam punkt bez ślizgu, seria na atrapie btn0. Reguła stopu: brak średniego sukcesu ewaluacji ≥ 0,6 w ciągu +3M kroków.
+
+
 ## 7. Napotkane problemy techniczne i rozwiązania
 
 Ta sekcja dokumentuje problemy implementacyjne — materiał do rozdziału o implementacji.

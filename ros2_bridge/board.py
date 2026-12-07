@@ -119,3 +119,24 @@ def measure_caps(node, core, prior, frames=20, timeout=20.0):
     return p, R, (f"{len(poses)}/{frames} frames, reprojection max med. {np.median(errs):.2f} px, "
                   f"spread {1000 * P.std(0).max():.2f} mm / {rot:.2f} deg, tilt "
                   f"{CB.rot_err_deg(R, np.eye(3)):.1f} deg")
+
+
+def track_step(node, tracker, last):
+    """Feed the newest camera frame to the CapTracker (core/cap_track.py). last: stamp of the frame used
+    before; returns the stamp now used."""
+    import core.cap_board as CB
+    m, t = node.img, node.img_t
+    if m is None or t is None or len(node.q_hist) < 2:
+        return last
+    st = (m.header.stamp.sec, m.header.stamp.nanosec)
+    if st == last:
+        return last
+    H = list(node.q_hist)
+    T = np.array([h[0] for h in H])
+    Q = np.unwrap(np.array([h[1] for h in H]), axis=0)
+    ti = t - tracker.lag
+    if ti < T[0]:
+        return st
+    q = np.array([np.interp(ti, T, Q[:, i]) for i in range(Q.shape[1])])
+    tracker.update(t, q, CB.img_to_bgr(m))
+    return st

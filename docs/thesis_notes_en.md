@@ -596,6 +596,51 @@ Start arm_p85b 166.62M, +20M, criterion and progress rule as P85A.
 - P85F tools: `training/run_p85f.sh` and `training/eval_p85f.py`. P85B baseline in the P85F scene (n=8 per height, h=2000, d=0, 80 N stop): 6/8, 5/8, 7/8
   at base 0.20, 0.40, 0.62 m.
 
+### 8.15 Arm P85F: training result (PL 6.98)
+
+Trained to 172.62M. The force threshold went from 150 to 105 N by 167.85M and then stayed there (training success 0.76-0.80, 0.85 needed), so
+the 80 N target was not reached. Evaluation (n=100 per height, horizon 2000, d=0, 80 N stop, P85F scene), success at base 0.20/0.40/0.62 m:
+P85F 75/67/54, P85B 49/59/48; median peak force 61/71/74 N vs 59/67/82 N. **The criterion was not met** (>= 90/100 and <= 60 N at each height).
+Stiff mock (12 runs over btn0-btn2, base 0.185-0.205 m, 2 cm wall, force limit, 100 N stop, 40 s per cap): P85F 28/36 presses and 5/12 runs
+ended by force, P85B 16/36 and 8/12. Two runs of the full ROS bridge on the mock latched 3/3 caps each at 45-47 N peak; in one, btn0 was pressed
+accidentally while btn1 was the target. The mock base is fixed, so it does not reproduce Spot sliding.
+
+### 8.16 Upper corner caps: latching, force, Spot shifts (PL 6.99)
+
+Manual presses, Spot lying (2026-12-04): 5 on btn1 and 6 on btn2, all latched according to the operator (a hand releasing the cap is visible after 7 of them),
+with the tool 10-73 deg off the cap axis (about 5 deg error). **Force** is reliable in three presses only: 25, 24 and 19 N. In the other eight (9-13 N) the elbow
+was almost straight (j3 within about 7 deg, smallest Jacobian singular value <= 0.02), where Kortex underestimates the external force. In the policy runs of
+2026-12-03 j3 stayed between -144 and -73 deg, so the bridge's force limit worked outside that region.
+**Shifts:** at 126-129 s the fingers caught btn1 during a smooth (probably saved-pose) motion, about 84 N, board moved about 11 mm relative to the arm; at 145-149 s,
+the first btn2 press, about 25 mm sideways. The background moved too, so Spot slid, not the board.
+**Cap detection:** "Measure" had failed in different light; new colour thresholds find the board in 23/23 saved images (19/23 before).
+**Placement check:** "Measure" compares the board with the training range (`ObsCore.placement`) and the GUI shows "OK" or the Spot move needed. The 10 deg turn
+limit is assumed, not measured. "OK" means training conditions, not a guaranteed press. Run checklist (Polish): `docs/CHECKLISTA_bieg.md`.
+
+### 8.17 First P85F runs on the arm (PL 6.100)
+
+**run2** (order 0-4, 40 s): btn0 (19 s) and btn1 (3 s) latched according to the operator; btn2-btn4 did not, although the csv marks them "pressed" (set by hand).
+The arm followed about 94 % of the commanded speed. **run3** (27 s, no press) is invalid: the bridge commanded about 0.19 m/s, but the arm moved at 21 % of the run2
+speed and stuttered. Probable cause: an unlocked Steam Deck sending zero commands in parallel. Simulated zeros at 20 Hz give 20 % speed and a similar rhythm; not
+confirmed, as the command topic was not recorded.
+
+**Run at 13:19** (`run3_1319.csv`, bag `2026-12-04_2118_p85f`): btn0 not pressed in 30 s, stopped by hand. About 94 % of the commanded speed was executed and the
+centre cap was within about 1 cm of where the bridge assumed it, so the misses do not come from the measurement. The policy moved at about 0.19 m/s throughout: 18 passes
+closer than 5 cm, mostly 1-4 cm off the cap axis. Once (20.2 s) the fingers hit the centre and slid off (33 N, no latch). Twice they leaned on the housing beside the cap
+(65 N, 61 N); after the second time the board had moved about 2.5 cm sideways relative to the arm (Spot slid). The force limit zeroes the push only at 70 N.
+On the stiff mock the same model pressed btn0 in 9/9 trials (30 s limit, median 6.3 s); 6-9 of 9 with +-15 mm or 4-7 deg measurement errors, 8/8 with a 35 N cap. The mock is
+easier than the hardware; the reason is not known.
+
+### 8.18 Live camera tracking, Spot sliding and a slow zone: P85G (PL 6.101)
+
+- Motivation: on 4.12 (13:19) the board pose was measured once; leaning on the housing at 61-65 N slid the lying Spot ~2.5 cm and the policy kept aiming at the old pose. The camera stays out of the policy and updates the target position while the arm moves.
+- Tracker (`ros2_bridge/core/cap_track.py`): Kalman filter on the board translation in the arm base frame, rotation from the initial measurement; image age 0.24 s fitted on bags (image stamp = publish time); drift model 0.008 m/sqrt(s) (0.02 let a single cap pull the estimate 5 cm along the viewing ray in 0.3 s).
+- Offline check, bags of 4.12: control recording within 3 mm also with one cap visible; 13:19 run within ~1 cm of window fits, caps used in ~90 % of frames; the Spot slide (60 N) seen within <= 0.5 s as -21...-22 mm (window fit -24 mm); the board sat 1.2-1.8 cm higher than measured during the whole run. Bridge code path identical, ~5 ms per frame. Not yet tested through live ROS.
+- Env options (off by default): `board_slip` (push on board > per-episode 35-65 N moves it 5-15 mm along the push, max 4 cm; observation follows 2-4 steps later) and `slow_zone` (grip-point speed cap near the target cap; same filter in the bridge).
+- P85F zero-shot (n=20/height, h=2000, d=0, base 0.20/0.40; gate >= 50 %): unchanged 15/15; slip only 15/16; slip + slow zone 0.06 m/s 8 cm 3/6, 0.08 m/s 5 cm 8/13, 0.10 m/s 5 cm 10/18. Slip is harmless, the slow zone is not; 0.10 m/s within 5 cm chosen.
+- P85G criterion (before the run; n=100, h=2000, d=0, P85G env, force stop 80 N; base 0.20/0.40/0.62): success >= 90/100 per height, median peak force <= 60 N, Spot contact <= 5/100, steps <= 800.
+
+
 ## 9. Negative results worth reporting
 
 | hypothesis / intervention | outcome | PL |

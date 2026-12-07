@@ -21,6 +21,7 @@ import time
 
 import cv2
 import numpy as np
+import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, ".."), os.path.join(HERE, "..", "core")]
@@ -111,6 +112,9 @@ class Measure:
         if self.dchk:
             d = np.array([[c.get(i, np.nan) for i in range(5)] for c in self.dchk])
             print(f"[caps] depth minus PnP per cap [mm]: {np.round(1000 * np.nanmedian(d, 0), 0)}")
+        with open(SCENES[self.args.scene]["cfg"]) as f:
+            ok, text = self.core.placement(yaml.safe_load(f), p, R)
+        print(f"[range] {'OK' if ok else 'MOVE'}: {text}")
         print(f"--board {p[0]:.3f},{p[1]:.3f},{p[2]:.3f}            # position only (R = I)")
         print(f"--board {p[0]:.3f},{p[1]:.3f},{p[2]:.3f},{rv[0]:.4f},{rv[1]:.4f},{rv[2]:.4f}")
         return p, R

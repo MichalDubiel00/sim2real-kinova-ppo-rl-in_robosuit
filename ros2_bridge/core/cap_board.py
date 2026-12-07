@@ -36,7 +36,7 @@ R_FLANGE_CAM_URDF = R_FLANGE_EEL @ R_EEL_CAM
 
 MAX_TILT_DEG = 30.0           # arm faces an upright board
 CAP_RADIUS = 0.020           # visible red disc [m], for the blob size gate
-HUE_LO, HUE_HI = 10, 170     # red = H <= HUE_LO or H >= HUE_HI (OpenCV H 0..179)
+HUE_LO, HUE_HI = 6, 160      # red = H <= HUE_LO or H >= HUE_HI (OpenCV H 0..179); wood is above 6, shaded caps reach 160
 
 
 def img_to_bgr(m):
@@ -61,7 +61,7 @@ def depth_to_np(m):
     raise ValueError(f"unsupported depth encoding {m.encoding}")
 
 
-def red_mask(bgr, s_min=90, v_min=50):
+def red_mask(bgr, s_min=110, v_min=25):
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     m = (cv2.inRange(hsv, (0, s_min, v_min), (HUE_LO, 255, 255))
          | cv2.inRange(hsv, (HUE_HI, s_min, v_min), (179, 255, 255)))

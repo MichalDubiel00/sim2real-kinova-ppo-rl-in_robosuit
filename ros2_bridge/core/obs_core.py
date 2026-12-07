@@ -76,14 +76,17 @@ SCENE_P85S = dict(SCENE_P85B, name="p85s", cfg=os.path.join(_REPO, "training/con
 # P85F (docs 6.96): P85B trained with the bridge's target wall and force limit.
 SCENE_P85F = dict(SCENE_P85B, name="p85f", cfg=os.path.join(_REPO, "training/configs/arm_p85f.yaml"),
                   model=os.path.join(_REPO, "models/arm_p85f.zip"))
+SCENE_P85G = dict(SCENE_P85F, name="p85g", cfg=os.path.join(_REPO, "training/configs/arm_p85g.yaml"),
+                  model=os.path.join(_REPO, "models/arm_p85g.zip"))
 SCENES = {"arm_d": SCENE_ARM_D, "p8f": SCENE_P8F, "ps": SCENE_PS, "ph": SCENE_PH, "p85": SCENE_P85,
-          "p85b": SCENE_P85B, "p85s": SCENE_P85S, "p85f": SCENE_P85F}
+          "p85b": SCENE_P85B, "p85s": SCENE_P85S, "p85f": SCENE_P85F,
+          "p85g": SCENE_P85G}
 
 # Training noise switched off for the core (posture, stand-off, board, perception, delay, gains).
 NOMINAL_OVERRIDES = dict(board_pos_noise=0.0, percep_pos_bias=0.0, percep_pos_noise=0.0,
                          percep_axis_noise=0.0, base_z_noise=0.0, base_z_range=None, base_x_noise=0.0,
                          action_delay_steps=None, gain_noise_lin=None, gain_noise_rot=None,
-                         joint_acc_limits_noise=None, target_wall=None, force_guard=None, has_renderer=False, has_offscreen_renderer=False,
+                         joint_acc_limits_noise=None, target_wall=None, force_guard=None, slow_zone=None, board_slip=None, has_renderer=False, has_offscreen_renderer=False,
                          use_camera_obs=False)
 
 CONTINUOUS = (0, 3, 5)          # j1, j4, j6: unlimited in robosuite and Kortex
@@ -341,6 +344,31 @@ class ObsCore:
         dz = env.BOARD_Z - base_height
         base_x = env.WALL_X - np.sqrt(max(reach ** 2 - dz ** 2, 0.0))
         return self.board_center_world - np.array([base_x, 0.0, base_height]), np.eye(3)
+
+    def placement(self, cfg, board_p, board_R, max_turn_deg=10.0):
+        """Is the measured board where training put it? cfg: the scene's training config. Returns (ok, text with
+        the Spot move that fixes it). The turn limit is a guess: training never turned the board and the
+        camera reads 3-5 deg too much."""
+        p = np.asarray(board_p, dtype=np.float64)
+        tol, tx = cfg.get("board_pos_noise", 0.06), cfg.get("base_x_noise", 0.0)
+        z0, dz = self.env.KINOVA_BASE_Z, cfg.get("base_z_noise", 0.0)
+        hs = np.linspace(*(cfg.get("base_z_range") or (z0 - dz, z0 + dz)), 200)
+        nom = np.array([self.posture_board_pose(h)[0] for h in hs])
+        near = np.abs(nom[:, 2] - p[2]) <= tol
+        todo = []
+        if not near.any():
+            todo.append(f"board height {p[2]:.2f} m, training {nom[:, 2].min() - tol:.2f}..{nom[:, 2].max() + tol:.2f}")
+        else:
+            lo, hi = nom[near, 0].min() - tx, nom[near, 0].max() + tx
+            mid = 0.5 * (lo + hi)
+            if not lo <= p[0] <= hi:
+                todo.append(f"Spot {100 * abs(p[0] - mid):.0f} cm {'FORWARD' if p[0] > hi else 'BACK'}")
+        if abs(p[1]) > tol:
+            todo.append(f"Spot {100 * abs(p[1]):.0f} cm {'LEFT' if p[1] > 0 else 'RIGHT'}")
+        yaw = float(np.degrees(np.arctan2(board_R[1, 0], board_R[0, 0])))
+        if abs(yaw) > max_turn_deg:
+            todo.append(f"turn Spot {abs(yaw):.0f} deg {'LEFT' if yaw > 0 else 'RIGHT'}")
+        return not todo, "in the training range" if not todo else ", ".join(todo)
 
     def buttons_base(self, board_p, board_R):
         """(sockets[5,3], normals[5,3]) in the base frame."""

@@ -38,7 +38,7 @@ import core.aruco_board as AB
 import core.operator_input as OP
 from robots import BACKENDS, make_robot
 from robots.base import GRIP_OFFSET
-from board import parse_board, measure_aruco, measure_caps
+from board import parse_board, measure_aruco, measure_caps, track_step
 
 MAX_JS_AGE_MS = 300.0        # older joint data: the policy drives blind (2.4 s seen on 2026-12-03)
 WORLD_FILE = os.path.expanduser("~/Batchelor/webots_ros2_spot/worlds/spot.wbt")
@@ -261,6 +261,16 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
                 v = v + (vmax - vx) * ex
                 if hasattr(to_twist, "resync"):
                     to_twist.resync()
+        if args.slow_zone:                       # as slow_zone in training (docs 6.101)
+            caps, _ = core.buttons_base(board_p, board_R)
+            vn = float(np.linalg.norm(v))
+            if np.linalg.norm(caps[tgt] - core.grip_pose(q)[0]) < args.slow_zone[0] and vn > args.slow_zone[1]:
+                v = v * (args.slow_zone[1] / vn)
+                out = "slow"
+                if hasattr(to_twist, "resync"):
+                    to_twist.resync()
+        if getattr(board_now, "text", ""):
+            out = (out + " " + board_now.text).strip()
         if wall is not None:
             grip = np.asarray(obs["robot0_eef_pos"]) - core.base_in_world
             v, stop_w, d_w = wall.filter(grip, v)
@@ -268,7 +278,7 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
                 node.send_zero()
                 node.get_logger().error(f"[wall] {d_w} - end of run")
                 break
-            out = d_w
+            out = (out + " " + d_w).strip()
         out = (out + " " + node.output(v, w, q)).strip()
         if getattr(node, "fault", None):
             node.send_zero()
@@ -438,6 +448,13 @@ def parse_args():
     ap.add_argument("--target-wall", type=float, default=None,
                     help="fingers stay at most this far [m] behind the target cap's top; default: the scene's "
                          "training config (p85f 0.02), otherwise off")
+    ap.add_argument("--slow-zone", default=None,
+                    help="'radius,v' [m, m/s]: grip-point speed cap near the target cap; default: the scene's "
+                         "training config (p85g 0.08,0.06), otherwise off; 'off' = off")
+    ap.add_argument("--track", action="store_true",
+                    help="with --board caps: keep tracking the board with the wrist camera while the arm moves "
+                         "(core/cap_track.py; Spot sliding)")
+    ap.add_argument("--track-lag", type=float, default=None, help="camera image age [s] (default cap_track.LAG)")
     ap.add_argument("--force-limit", type=float, default=70.0,
                     help="[labpy] contact force [N] at which motion into the contact is zero; needs "
                          "kortex_wrench_pub.py on max1; 0 = off")
@@ -486,6 +503,18 @@ def main():
         args.target_wall = float((cfg.get("target_wall") or {}).get("margin", 0.0))
     if args.target_wall > 0:
         print(f"[target wall] {1000 * args.target_wall:.0f} mm behind the target cap")
+    if args.slow_zone is None:
+        import yaml
+        z = (yaml.safe_load(open(scene["cfg"])) if "cfg" in scene else {}).get("slow_zone")
+        args.slow_zone = (z["radius"], z["v"]) if z else None
+    elif args.slow_zone == "off":
+        args.slow_zone = None
+    else:
+        args.slow_zone = tuple(float(x) for x in args.slow_zone.split(","))
+    if args.slow_zone:
+        print(f"[slow zone] <= {args.slow_zone[1]:.3f} m/s within {1000 * args.slow_zone[0]:.0f} mm of the target cap")
+    if args.track and args.board != "caps":
+        ap.error("--track needs --board caps")
     args.rate = args.rate or core.rate
     if abs(args.rate - core.rate) > 1e-6:
         print(f"[bridge] WARNING: loop {args.rate:.3f} Hz, training {core.rate:.3f} Hz")
@@ -511,7 +540,7 @@ def main():
     if args.base_height is not None and args.board == "nominal":
         board_p, board_R = core.posture_board_pose(args.base_height)
         print(f"[bridge] base {args.base_height:.2f} m above the floor -> board by the stand-off rule")
-    truth = truth_cmp = None
+    truth = truth_cmp = tracker = None
     if args.board == "aruco":
         if args.compare_truth:
             truth_cmp = WebotsBoardTruth(args.world, core.btn_offsets, core.btn_normals)
@@ -555,7 +584,15 @@ def main():
                   f"(prior {np.round(prior[0], 4)}; difference {np.round(1000 * (bp - prior[0]), 0)} mm), "
                   f"normal {np.round(bR[:, 0], 3)}")
             board_p, board_R = bp, bR
-            node.drop_camera()
+            if args.track:
+                from core.cap_track import CapTracker, LAG
+                ci = node.cam_info
+                tracker = CapTracker(core, bp, bR, np.array(ci.k).reshape(3, 3),
+                                     np.array(ci.d) if len(ci.d) else None,
+                                     lag=LAG if args.track_lag is None else args.track_lag)
+                print(f"[track] camera tracking on, image age {tracker.lag:.2f} s")
+            else:
+                node.drop_camera()
 
         # ---- 2. homing
         if not node.prepare_homing():
@@ -574,6 +611,10 @@ def main():
 
         # ---- 3. board pose
         def board_now():
+            if tracker is not None:
+                board_now.last = track_step(node, tracker, getattr(board_now, "last", None))
+                board_now.text = tracker.text()
+                return tracker.board()
             if truth is None:
                 return board_p, board_R
             T = node.base_from("odom")

@@ -138,7 +138,7 @@ class Window(QtWidgets.QWidget):
         g = QtWidgets.QGroupBox("Bridge")
         f = QtWidgets.QFormLayout(g)
         self.scene = QtWidgets.QComboBox()
-        self.scene.addItems(["p85b", "p85s", "p85", "ps"])
+        self.scene.addItems(["p85f", "p85b", "p85s", "p85", "ps"])
         self.board = QtWidgets.QLineEdit("0.81,-0.03,0.46")
         self.seq = QtWidgets.QLineEdit("0,1,2,3,4")
         self.wallx = QtWidgets.QLineEdit("-0.015")
@@ -157,6 +157,10 @@ class Window(QtWidgets.QWidget):
         self.b_meas.clicked.connect(self.measure_board)
         hb.addWidget(self.b_meas)
         f.addRow("board x,y,z[,rx,ry,rz]", hb)
+        self.range = QtWidgets.QLabel()
+        self.range.setWordWrap(True)
+        f.addRow("placement", self.range)
+        self._range(None, "not measured")
         f.addRow("sequence", self.seq)
         f.addRow("wall x [m]", self.wallx)
         self.twall = QtWidgets.QLineEdit("0.02")
@@ -254,7 +258,15 @@ class Window(QtWidgets.QWidget):
         self.proc.finished.connect(lambda code, _s: self._say(f"[gui] bridge exited ({code})"))
         self._say("[gui] " + " ".join([CONDA_PY] + args))
         self.ros.status = None
+        if not self.nosend.isChecked():
+            self._range(None, "measure again after this run (Spot may have moved)")
         self.proc.start(CONDA_PY, args)
+
+    def _range(self, ok, text):
+        """Board placement against the training range: True green, False red, None grey."""
+        self.range.setText({True: "OK  ", False: "NOT OK  ", None: ""}[ok] + text)
+        self.range.setStyleSheet("color:white; font-weight:bold; padding:6px; background:"
+                                 + {True: "#2e7d32", False: "#c62828", None: "#757575"}[ok])
 
     def measure_board(self):
         if self.running() or (self.meas is not None and self.meas.state() != QtCore.QProcess.NotRunning):
@@ -270,23 +282,29 @@ class Window(QtWidgets.QWidget):
         self.meas.finished.connect(self._measured)
         self._say("[gui] " + " ".join([CONDA_PY] + args))
         self.b_meas.setEnabled(False)
+        self._range(None, "measuring...")
         self.meas.start(CONDA_PY, args)
 
     def _measured(self, code, _status):
         self.b_meas.setEnabled(True)
         out = bytes(self.meas.readAllStandardOutput()).decode(errors="replace")
-        board = None
+        board = rng = None
         for line in out.splitlines():
             if "robosuite" in line:
                 continue
             self._say(line)
             if line.startswith("--board ") and "#" not in line:
                 board = line.split()[1]
+            if line.startswith("[range] "):
+                rng = line[8:].split(": ", 1)
         if code == 0 and board:
             self.board.setText(board)
+            if rng:
+                self._range(rng[0] == "OK", rng[1])
             self._say(f"[gui] board field <- {board} (check the saved image before Start)")
         else:
             self._say("[gui] measurement failed: board field unchanged")
+            self._range(False, "measurement failed, see the log")
 
     def _read(self):
         txt = bytes(self.proc.readAllStandardOutput()).decode(errors="replace")

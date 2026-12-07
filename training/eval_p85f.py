@@ -32,7 +32,8 @@ def run(job):
             obs, _, done, trunc, info = env.step(a)
             done, k = done or trunc, k + 1
             spot = spot or bool(env._env._check_spot_collision())
-        out.append((h, info["is_success"], k, info["force_peak"], info["force_trip"], spot, sum(env._env._pressed)))
+        out.append((h, info["is_success"], k, info["force_peak"], info["force_trip"], spot, sum(env._env._pressed),
+                    info.get("slip", 0.0)))
     return out
 
 
@@ -43,9 +44,11 @@ if __name__ == "__main__":
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--heights", default="0.20,0.40,0.62")
     ap.add_argument("--delay", type=int, default=0, help="loop dead time [control steps]")
+    ap.add_argument("--set", default="", help="config overrides as YAML, e.g. '{slow_zone: null}'")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 4) - 2))
     a = ap.parse_args()
     cfg = yaml.safe_load(open(a.config))
+    cfg.update(yaml.safe_load(a.set) or {})
     hs = [float(x) for x in a.heights.split(",")]
     per = max(1, a.jobs // len(hs))
     jobs = [(a.model, cfg, h, list(range(10000, 10000 + a.n))[i::per], a.delay) for h in hs for i in range(per) if i < a.n]
@@ -59,4 +62,5 @@ if __name__ == "__main__":
         sp = sum(x[5] for x in r)
         good = ok >= 0.9 * len(r) and f <= 60 and sp <= 0.05 * len(r) and t <= 800
         print(f"  base {h:.2f}: success {ok}/{len(r)}, caps {np.mean([x[6] for x in r]):.1f}/5, force stops {sum(x[4] for x in r)}, "
-              f"peak force median {f:.0f} N, Spot contact {sp}, steps median {t:.0f} -> {'PASS' if good else 'FAIL'}")
+              f"peak force median {f:.0f} N, Spot contact {sp}, steps median {t:.0f}, board slip median "
+              f"{1000 * np.median([x[7] for x in r]):.0f} mm (max {1000 * max(x[7] for x in r):.0f}) -> {'PASS' if good else 'FAIL'}")

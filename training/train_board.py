@@ -540,6 +540,8 @@ def env_kwargs_from_cfg(cfg):
         press_align_floor_deg=cfg.get("press_align_floor_deg"),
         target_wall=cfg.get("target_wall"),
         force_guard=cfg.get("force_guard"),
+        slow_zone=cfg.get("slow_zone"),
+        board_slip=cfg.get("board_slip"),
         force_trip_cost=cfg.get("force_trip_cost", 25.0),
         finger_misuse_cost=cfg.get("finger_misuse_cost", 0.0),
         contact_speed_cost=cfg.get("contact_speed_cost", 0.0),
