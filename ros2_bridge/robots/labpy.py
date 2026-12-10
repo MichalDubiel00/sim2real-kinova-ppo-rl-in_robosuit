@@ -33,11 +33,13 @@ R_FLANGE_TOOL = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
 # Saved actions [deg, Web App], measured/saved 12.11 and 18.11.
 POSES_DEG = {
     "nuc": [0.0, 254.5, 212.2, 0.0, 298.8, 90.0],
+    "rl_look": [0.0, 328.1, 216.7, 0.0, 11.5, 90.0],    # all 5 caps in view, under lab_calib.MAX_DIST (lab 9.12,
+                                                        # lying Spot); j3 3 deg inside the model limit
     "Home": [0.0, 15.0, 230.0, 0.0, 55.0, 90.0],
     "rl_via": [0.0, 15.0, 231.6, 179.9, 244.3, 180.0],
     "rl_start": [0.0, 84.2, 231.6, 179.9, 244.3, 180.0],
 }
-ROUTE = ["nuc", "Home", "rl_via", "rl_start"]
+ROUTE = ["nuc", "rl_look", "Home", "rl_via", "rl_start"]
 
 PROFILE_LAB = dict(twist="/twist_controller/commands", goto="/goto_position",
                    goto_result="/goto_position/result",

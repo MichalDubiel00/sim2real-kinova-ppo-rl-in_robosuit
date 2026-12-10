@@ -84,8 +84,9 @@ class ButtonBoardEnv(ManipulationEnv):
         press_align_max_deg: straight press (docs 6.87): with the gripper axis more than this
                              from a cap's axis the cap does not travel inward (jammed) and a
                              press does not count; None = off
-        target_wall:         dict(margin, t_brake) or None: virtual wall `margin` [m] behind the target cap's top,
-                             as in the bridge; speed toward it is capped at gap / t_brake (docs 6.96)
+        target_wall:         dict(margin, t_brake[, pressed_radius]) or None: virtual wall `margin` [m] behind the target
+                             cap's top, as in the bridge; speed toward it is capped at gap / t_brake (docs 6.96);
+                             pressed_radius [m]: a latched cap within this lateral distance is a wall at its top (6.102)
         slow_zone:           dict(radius, v) or None: grip-point speed capped at v [m/s] within radius [m] of the
                              target cap's top, as in the bridge (docs 6.101)
         board_slip:          dict(force=[lo, hi], step=[lo, hi], max, delay=[lo, hi]) or None: a contact force above
@@ -972,6 +973,14 @@ class ButtonBoardEnv(ManipulationEnv):
             x = float(self.sim.data.site_xpos[site][0])
             gap = float(self.sim.data.site_xpos[self._btn_top_ids[self._target_btn()]][0]) + self.target_wall["margin"] - x
             t[0] = min(t[0], gap / self.target_wall["t_brake"] if gap > 0 else -0.05)      # behind it: drift back out
+            r = self.target_wall.get("pressed_radius")
+            if r:                            # latched caps stay a wall while the fingers are at them (docs 6.102)
+                g = self.sim.data.site_xpos[site]
+                for i in range(self.N_BUTTONS):
+                    c = self.sim.data.site_xpos[self._btn_top_ids[i]]
+                    if self._pressed[i] and np.hypot(g[1] - c[1], g[2] - c[2]) < r:
+                        gp = float(c[0]) - float(g[0])
+                        t[0] = min(t[0], gp / self.target_wall["t_brake"] if gp > 0 else 0.0)
         z = self.slow_zone
         if z is not None and getattr(self, "_btn_top_ids", None) is not None and not all(self._pressed):
             dist = np.linalg.norm(self.sim.data.site_xpos[self._btn_top_ids[self._target_btn()]]

@@ -8612,6 +8612,61 @@ Sam ślizg nie pogarsza P85F; strefa wolna tak. Wybrano 0,10 m/s w promieniu 5 c
 **Kryterium P85G** (zapisane przed biegiem; n=100, h=2000 przy 8,065 Hz, d=0, start rl_start, env P85G ze ślizgiem i strefą, próg siły 80 N; podstawa 0,20, 0,40, 0,62): sukces ≥ 90/100 na każdej wysokości; mediana szczytowej siły ≤ 60 N; kontakt ze Spotem ≤ 5/100; mediana kroków do sukcesu ≤ 800. Raportowane, bez wpływu na ocenę: d=1, ten sam punkt bez ślizgu, seria na atrapie btn0. Reguła stopu: brak średniego sukcesu ewaluacji ≥ 0,6 w ciągu +3M kroków.
 
 
+**Wynik P85G (2026-12-08).** Trening na laptopie, 8 środowisk, ok. 66 kroków/s, 172,62M → 178,62M (~25 h). Próg siły od początku 80 N. Ewaluacja w trakcie (n=20) 0,40–0,90 bez wyraźnego trendu. Ocena wg kryterium (ostatni punkt 178,62M; te same ziarna dla P85F w tym samym środowisku; n=100, h=2000, d=0, env P85G, próg 80 N):
+
+| podstawa | P85G sukces | P85F sukces | P85G zatrzymania siłą | P85G mediana siły | P85G kontakt ze Spotem | P85G mediana kroków |
+|---|---|---|---|---|---|---|
+| 0,20 | 76/100 | 52/100 | 22 | 54 N | 0 | 286 |
+| 0,40 | 79/100 | 74/100 | 20 | 57 N | 1 | 219 |
+| 0,62 | 64/100 | 56/100 | 32 | 66 N | 2 | 218 |
+
+Kryterium niespełnione: sukces poniżej 90/100 na każdej wysokości, mediana siły powyżej 60 N przy 0,62. Spełnione: kontakt ze Spotem i liczba kroków. Względem P85F w tej samej obwiedni poprawa +24 / +5 / +8 punktów; największa przy leżącym Spocie (0,20), dla którego zaprojektowano zmiany. Główną przyczyną porażek pozostaje przekroczenie 80 N (20–32 epizodów na 100). Model: `models/arm_p85g.zip`, scena p85g w moście i GUI; na sprzęcie nie testowany.
+
+### 6.102. Przyczyna zatrzymań siłą P85G i ściana na wciśniętych przyciskach (2026-12-09)
+
+**Diagnoza** (P85G, env P85G, h=2000, d=0, ziarna 10000–10099; podstawa 0,20: 22 zatrzymania, 0,62: 32). W chwili przekroczenia 80 N mediana 2–2,5 kroku od zmiany celu; chwytak 16–20 cm od nowego celu, palce na grzybku lub podstawie przycisku dopiero co wciśniętego, nowy cel niewciśnięty. Po zatrzaśnięciu ściana `target_wall` i strefa wolna przeskakują na następny cel i nic nie hamuje ruchu w zatrzaśnięty przycisk.
+
+**Zmiana.** `target_wall.pressed_radius`: wciśnięty przycisk, przy którym chwytak jest bocznie bliżej niż promień, ogranicza ruch do przodu na poziomie zatrzaśniętego grzybka. Ten sam filtr w moście (`--pressed-wall`, domyślnie z konfiguracji sceny; grzybek zatrzaśnięty liczony 6 mm w głąb).
+
+**Test zero-shot P85G** (kryterium przed testem: zatrzymania siłą co najmniej o połowę mniej, sukces nie niższy; n=50, h=2000, env P85G; podstawa 0,20 / 0,62): bez filtra 40/50 i 32/50, zatrzymania 10 i 17, mediana siły 54 i 66 N; z filtrem (4 cm) 42/50 i 34/50, zatrzymania 8 i 14, mediana siły 47 i 55 N. Kryterium niespełnione (27 → 22 zatrzymań). Filtr obniża medianę siły o ok. 10 N bez strat w sukcesie.
+
+**Przebieg siły** przed pozostałymi zatrzymaniami (12 epizodów, podstawa 0,62, z filtrem): w 4 z 12 1–3 kroki po zatrzaśnięciu, w pozostałych 26–170 kroków później. Siła rośnie od 40 do 80 N w 14–290 ms, zwykle szybciej niż opóźnienie ogranicznika (0,1 s), więc ogranicznik nie zdąży zareagować. Nie są to impulsy jednego podkroku. Na sprzęcie zatrzaśnięcie wymagało 20–25 N (6.99).
+
+
+**Test mostu na żywym ROS (2026-12-09)**, izolowana domena, `ros2 bag play` baga z 4.12 (`/joint_states`, `/kinova_color/compressed`), most `--no-send --track`:
+- opóźnienie obrazu względem najnowszych stawów 0,00–0,07 s, wartości śledzenia jak offline;
+- wykryto dwa problemy i je naprawiono:
+  - w głównym wykonawcy ROS stawy (~300 Hz) zagładzały wywołanie kamery, klatki obsługiwane do 18 s później; kamera ma teraz własny węzeł i wątek;
+  - czasy obrazu i stawów brane są ze znaczników nagłówków, czyli z jednego zegara na max1;
+- śledzenie domyślnie używa `/kinova_color/compressed`, bo surowy obraz to ok. 13 MB/s przez Wi-Fi labu;
+- klatki starsze niż 1 s są pomijane, a status pokazuje `lag` obrazu.
+
+Checklista: `docs/CHECKLISTA_p85g.md`.
+
+### 6.103. Lab 9.12: P85G na sprzęcie i ograniczenie bramki śledzenia (2026-12-09)
+
+**Wynik** (P85G, horyzont 2400 kroków, ok. 8 Hz, Spot leżący, `--track`, Measure z `rl_look`): **7/11 celów** w 4 biegach. Bieg 3 to 3/3 w 27 s; btn0 wciśnięty w każdym biegu. Bagi: `logs/hw/2026-12-09/2026-12-09_23{34,54,58}_p85g*`, `2026-12-10_0031_p85g_4` (nazwy według zegara NUC, +8 h), csv `g2`–`g4`.
+
+| bieg | sekwencja | btn0 | btn1 | btn2 |
+|---|---|---|---|---|
+| 1 | 0,1,2 | ✓ 59 s | ✓ 47 s | ✗ |
+| 2 | 0,1,2 | ✓ 19 s | ✗ (10 obcięć siły 42–83 N) | – |
+| 3 | 0,1,2 | ✓ 4 s | ✓ 19 s | ✓ 3,5 s |
+| 4 | 0,1,2,3,4 | ✓ 23 s | ✗ (60 s, śledzenie w złym miejscu) | – |
+
+**Przyczyny porażek:** kontakt powyżej ok. 40 N przesuwa leżącego Spota (zsunięcia 2–5 cm w każdym biegu); z bliska chwytak zasłania grzybki i kamera widzi 0–1 z nich; narożne przyciski podchodzone pod kątem 45–70°.
+
+**Błąd śledzenia w biegu 4.** Po 7 s bez widocznego grzybka niepewność filtra urosła, bramka wyszukiwania przekroczyła 400 px, a jedyny widoczny grzybek został wzięty za sąsiedni (residuum ok. 390 px). Tablica skoczyła o 35 mm w głąb i most trzymał błędną pozycję do końca biegu.
+
+**Zmiana:** bramka ograniczona do 200 px (`CapTracker(gate_max_px=200)`). Sprawdzone przez odtworzenie trackera na 4 bagach; odtworzenie zgadza się ze statusem mostu z dokładnością do kilku mm. Wyniki:
+- 200 px usuwa błędny skok z biegu 4 i zachowuje dwa zsunięcia potwierdzone rzutem grzybków na obraz (bieg 1 w 40,6 s, bieg 4 w 14 s);
+- 120 px opóźnia wykrycie zsunięcia w biegu 1 o 2,7 s;
+- odrzucanie korekt większych niż 15 mm z jednego grzybka gubi zsunięcie w biegu 4 całkowicie; odrzucone.
+
+**Ogranicznik siły 70 → 50 N** (domyślnie w moście i nowe pole `force limit [N]` w GUI). Ogranicznik zwalnia od 28,5 N, przy 50 N zatrzymuje ruch w kontakt, a przy 80 N kończy bieg; wcześniej było to 40 / 70 / 100 N. Powód: kontakty powyżej ok. 40 N przesuwały leżącego Spota. Zatrzaśnięcia 9.12 przy 25–44 N, jedno (btn1, bieg 1) przy 76 N. Zmiana nie była testowana w symulacji ani na sprzęcie.
+
+Dokładności śledzenia w liczbach nie da się podać: klatki z 3 grzybkami dają niejednoznaczne PnP (błędy rzędu metrów), a z 4–5 grzybkami w biegu jest ich za mało.
+
 ## 7. Napotkane problemy techniczne i rozwiązania
 
 Ta sekcja dokumentuje problemy implementacyjne — materiał do rozdziału o implementacji.

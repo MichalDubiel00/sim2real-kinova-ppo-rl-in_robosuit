@@ -257,6 +257,15 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
             ex = np.asarray(board_R)[:, 0]
             gap = float((caps[tgt] - core.grip_pose(q)[0]) @ ex) + args.target_wall
             vx, vmax = float(v @ ex), (gap / 0.25 if gap > 0 else -0.05)
+            if args.pressed_wall > 0:            # latched caps stay a wall (training pressed_radius, docs 6.102)
+                caps_n, nrm = core.buttons_base(board_p, board_R)
+                g = core.grip_pose(q)[0]
+                for i, r in done.items():
+                    c = caps_n[i] - 0.006 * nrm[i]   # latched cap top: 6 mm in
+                    rel = g - c
+                    if r == "pressed" and np.linalg.norm(rel - (rel @ ex) * ex) < args.pressed_wall:
+                        gp = float(-rel @ ex)
+                        vmax = min(vmax, gp / 0.25 if gp > 0 else 0.0)
             if vx > vmax:
                 v = v + (vmax - vx) * ex
                 if hasattr(to_twist, "resync"):
@@ -448,16 +457,22 @@ def parse_args():
     ap.add_argument("--target-wall", type=float, default=None,
                     help="fingers stay at most this far [m] behind the target cap's top; default: the scene's "
                          "training config (p85f 0.02), otherwise off")
+    ap.add_argument("--pressed-wall", type=float, default=None,
+                    help="[m] lateral radius in which a latched cap stops motion inward; default: the scene's "
+                         "target_wall.pressed_radius, otherwise off")
     ap.add_argument("--slow-zone", default=None,
                     help="'radius,v' [m, m/s]: grip-point speed cap near the target cap; default: the scene's "
                          "training config (p85g 0.08,0.06), otherwise off; 'off' = off")
     ap.add_argument("--track", action="store_true",
-                    help="with --board caps: keep tracking the board with the wrist camera while the arm moves "
+                    help="track the board with the wrist camera while the arm moves, starting from --board "
                          "(core/cap_track.py; Spot sliding)")
+    ap.add_argument("--track-topic", default="/kinova_color/compressed",
+                    help="camera topic for --track; '/compressed' = sensor_msgs/CompressedImage (raw 640x480 is "
+                         "~13 MB/s over the lab Wi-Fi)")
     ap.add_argument("--track-lag", type=float, default=None, help="camera image age [s] (default cap_track.LAG)")
-    ap.add_argument("--force-limit", type=float, default=70.0,
+    ap.add_argument("--force-limit", type=float, default=50.0,
                     help="[labpy] contact force [N] at which motion into the contact is zero; needs "
-                         "kortex_wrench_pub.py on max1; 0 = off")
+                         "kortex_wrench_pub.py on max1; 0 = off (70 until 9.12: contacts over ~40 N slid the lying Spot)")
     ap.add_argument("--retreat", type=float, default=None,
                     help="[labpy] after the loop back away from the board by this many metres (default off)")
     ap.add_argument("--no-switch", action="store_true",
@@ -503,6 +518,12 @@ def main():
         args.target_wall = float((cfg.get("target_wall") or {}).get("margin", 0.0))
     if args.target_wall > 0:
         print(f"[target wall] {1000 * args.target_wall:.0f} mm behind the target cap")
+    if args.pressed_wall is None:
+        import yaml
+        tw = (yaml.safe_load(open(scene["cfg"])) if "cfg" in scene else {}).get("target_wall") or {}
+        args.pressed_wall = float(tw.get("pressed_radius", 0.0))
+    if args.pressed_wall > 0:
+        print(f"[pressed wall] latched caps stop motion inward within {1000 * args.pressed_wall:.0f} mm")
     if args.slow_zone is None:
         import yaml
         z = (yaml.safe_load(open(scene["cfg"])) if "cfg" in scene else {}).get("slow_zone")
@@ -513,8 +534,6 @@ def main():
         args.slow_zone = tuple(float(x) for x in args.slow_zone.split(","))
     if args.slow_zone:
         print(f"[slow zone] <= {args.slow_zone[1]:.3f} m/s within {1000 * args.slow_zone[0]:.0f} mm of the target cap")
-    if args.track and args.board != "caps":
-        ap.error("--track needs --board caps")
     args.rate = args.rate or core.rate
     if abs(args.rate - core.rate) > 1e-6:
         print(f"[bridge] WARNING: loop {args.rate:.3f} Hz, training {core.rate:.3f} Hz")
@@ -584,14 +603,7 @@ def main():
                   f"(prior {np.round(prior[0], 4)}; difference {np.round(1000 * (bp - prior[0]), 0)} mm), "
                   f"normal {np.round(bR[:, 0], 3)}")
             board_p, board_R = bp, bR
-            if args.track:
-                from core.cap_track import CapTracker, LAG
-                ci = node.cam_info
-                tracker = CapTracker(core, bp, bR, np.array(ci.k).reshape(3, 3),
-                                     np.array(ci.d) if len(ci.d) else None,
-                                     lag=LAG if args.track_lag is None else args.track_lag)
-                print(f"[track] camera tracking on, image age {tracker.lag:.2f} s")
-            else:
+            if not args.track:
                 node.drop_camera()
 
         # ---- 2. homing
@@ -610,6 +622,19 @@ def main():
                 return 1
 
         # ---- 3. board pose
+        if args.track:
+            from core.cap_track import CapTracker, LAG
+            t_w = time.time()
+            while node.cam_info is None and time.time() - t_w < 5.0:
+                rclpy.spin_once(node, timeout_sec=0.05)
+            if node.cam_info is None:
+                node.get_logger().error(f"[track] no {node.prof['info']} - sending nothing"); return 1
+            ci = node.cam_info
+            tracker = CapTracker(core, board_p, board_R, np.array(ci.k).reshape(3, 3),
+                                 np.array(ci.d) if len(ci.d) else None,
+                                 lag=LAG if args.track_lag is None else args.track_lag)
+            print(f"[track] camera tracking on from board {np.round(board_p, 4)}, image age {tracker.lag:.2f} s")
+
         def board_now():
             if tracker is not None:
                 board_now.last = track_step(node, tracker, getattr(board_now, "last", None))

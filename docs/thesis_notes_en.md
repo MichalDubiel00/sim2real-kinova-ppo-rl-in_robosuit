@@ -641,6 +641,16 @@ easier than the hardware; the reason is not known.
 - P85G criterion (before the run; n=100, h=2000, d=0, P85G env, force stop 80 N; base 0.20/0.40/0.62): success >= 90/100 per height, median peak force <= 60 N, Spot contact <= 5/100, steps <= 800.
 
 
+- Result (8.12; laptop, 8 envs, ~66 steps/s, 172.62M -> 178.62M, ~25 h; final checkpoint; n=100, h=2000, d=0, P85G env, force stop 80 N; same seeds for P85F): base 0.20 / 0.40 / 0.62: P85G 76 / 79 / 64 of 100, P85F 52 / 74 / 56. P85G force stops 22 / 20 / 32, median peak force 54 / 57 / 66 N, Spot contact 0 / 1 / 2, median steps 286 / 219 / 218. Criterion not met (success < 90, force > 60 N at 0.62); +24 points over P85F for the lying Spot. Force stops remain the main failure. Not tested on hardware.
+
+### 8.19 P85G force stops and a wall at latched caps (PL 6.102)
+
+- Diagnosis (P85G env, h=2000, d=0): at the 80 N stop the median is 2-2.5 steps after the target switch; fingers on the cap or socket of the button just pressed, 16-20 cm from the new target. After a latch the target wall and slow zone jump to the next target, nothing slows motion into the latched cap.
+- `target_wall.pressed_radius` (env and bridge `--pressed-wall`): a latched cap within the radius stops motion inward at its top.
+- P85G zero-shot (n=50, h=2000, P85G env; base 0.20/0.62; gate: force stops at least halved, success not lower): without 40/50, 32/50 (stops 10, 17; median force 54, 66 N); with 4 cm 42/50, 34/50 (stops 8, 14; 47, 55 N). Gate not met (27 -> 22). Force rises 40 -> 80 N in 14-290 ms, mostly faster than the 0.1 s guard delay; in 4 of 12 traced stops 1-3 steps after a latch, otherwise 26-170 steps later.
+
+- Live ROS test (9.12, isolated domain, `ros2 bag play` of the 4.12 bag, bridge `--no-send --track`): image lag 0.00-0.07 s, values as offline. Fixed: ~300 Hz joint states starved the camera callback in the main executor (frames up to 18 s late), so the camera has its own node and thread; image and joint times from header stamps; tracking uses `/kinova_color/compressed` (raw is ~13 MB/s over the lab Wi-Fi); frames older than 1 s skipped.
+
 ## 9. Negative results worth reporting
 
 | hypothesis / intervention | outcome | PL |

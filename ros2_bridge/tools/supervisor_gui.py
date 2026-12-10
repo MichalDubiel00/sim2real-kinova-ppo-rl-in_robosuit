@@ -115,6 +115,7 @@ class Window(QtWidgets.QWidget):
         self.meas = None
         self.goto_target = None
         self.goto_t0 = 0.0
+        self.auto = None            # remaining saved poses of Auto start, None = off
         self.setWindowTitle("RL supervisor")
         self._build()
         self.timer = QtCore.QTimer(self)
@@ -138,7 +139,7 @@ class Window(QtWidgets.QWidget):
         g = QtWidgets.QGroupBox("Bridge")
         f = QtWidgets.QFormLayout(g)
         self.scene = QtWidgets.QComboBox()
-        self.scene.addItems(["p85f", "p85b", "p85s", "p85", "ps"])
+        self.scene.addItems(["p85g", "p85f", "p85b", "p85s", "p85", "ps"])
         self.board = QtWidgets.QLineEdit("0.81,-0.03,0.46")
         self.seq = QtWidgets.QLineEdit("0,1,2,3,4")
         self.wallx = QtWidgets.QLineEdit("-0.015")
@@ -166,6 +167,15 @@ class Window(QtWidgets.QWidget):
         self.twall = QtWidgets.QLineEdit("0.02")
         self.twall.setToolTip("fingers stay this far behind the target cap at most; 0 = off")
         f.addRow("target wall [m]", self.twall)
+        self.pwall = QtWidgets.QLineEdit("0.04")
+        self.pwall.setToolTip("a latched cap within this lateral distance stops motion inward (docs 6.102); 0 = off")
+        f.addRow("pressed wall [m]", self.pwall)
+        self.flim = QtWidgets.QLineEdit("50")
+        self.flim.setToolTip("contact force [N]: slows from 0.57x, no push at the limit, run ends at limit+30; 0 = off")
+        f.addRow("force limit [N]", self.flim)
+        self.track = QtWidgets.QCheckBox("--track (camera follows the board while moving)")
+        self.track.setChecked(True)
+        f.addRow("", self.track)
         f.addRow("steps", self.steps)
         f.addRow("", self.nosend)
         f.addRow("csv", self.csv)
@@ -219,6 +229,12 @@ class Window(QtWidgets.QWidget):
             hb.addWidget(b)
             self.b_pose[n] = b
         v.addLayout(hb)
+        self.b_auto = QtWidgets.QPushButton("Auto start: rl_look -> Measure -> Home -> rl_via -> rl_start")
+        self.b_auto.setToolTip("from nuc / Home (via rl_look) or rl_look; from elsewhere: caps in view, <= 45 deg from Home;\n"
+                               "stops on a failed or NOT OK measurement, a failed goto or a 60 s timeout")
+        self.b_auto.setStyleSheet("font-weight:bold; padding:6px")
+        self.b_auto.clicked.connect(self.auto_start)
+        v.addWidget(self.b_auto)
         hb = QtWidgets.QHBoxLayout()
         b = QtWidgets.QPushButton("Close gripper")
         b.clicked.connect(lambda: self._grip(0.8))
@@ -245,7 +261,11 @@ class Window(QtWidgets.QWidget):
         args = ["ros2_bridge/bridge_node.py", "--scene", self.scene.currentText(), "--backend", "labpy",
                 "--board", self.board.text().strip(), "--sequence", self.seq.text().strip(),
                 "--operator-topic", "--wall-x", self.wallx.text().strip(),
-                "--target-wall", self.twall.text().strip() or "0", "--steps", str(self.steps.value())]
+                "--target-wall", self.twall.text().strip() or "0", "--steps", str(self.steps.value()),
+                "--pressed-wall", self.pwall.text().strip() or "0",
+                "--force-limit", self.flim.text().strip() or "50"]
+        if self.track.isChecked():
+            args.append("--track")
         if self.nosend.isChecked():
             args.append("--no-send")
         if self.csv.text().strip():
@@ -305,6 +325,11 @@ class Window(QtWidgets.QWidget):
         else:
             self._say("[gui] measurement failed: board field unchanged")
             self._range(False, "measurement failed, see the log")
+        if self.auto is not None:
+            if code == 0 and board and rng and rng[0] == "OK":
+                self._auto_next()
+            else:
+                self._auto_abort("measurement failed or placement NOT OK")
 
     def _read(self):
         txt = bytes(self.proc.readAllStandardOutput()).decode(errors="replace")
@@ -312,7 +337,58 @@ class Window(QtWidgets.QWidget):
             if "robosuite" not in line:
                 self._say(line)
 
+    # ------------------------------------------------------ auto start --
+    def auto_start(self):
+        busy = self.meas is not None and self.meas.state() != QtCore.QProcess.NotRunning
+        if self.running() or busy or self.goto_target or self.auto is not None:
+            return
+        here, err = self.nearest()
+        if here is None:
+            self._say("[gui] no /joint_states")
+            return
+        if err <= 3.0:
+            if here not in ("nuc", "rl_look", "Home"):
+                self._say(f"[gui] auto: at {here}; start from nuc, rl_look or Home")
+                return
+            # saved poses: drive to rl_look, measure there, then on to rl_start
+            moves = ([] if here == "rl_look" else ["rl_look"]) + ["MEASURE", "Home", "rl_via", "rl_start"]
+        else:
+            e_home = float(pose_error_deg(self.ros.q, "Home").max())
+            if e_home > 45.0:
+                self._say(f"[gui] auto: {e_home:.0f} deg from Home (max 45): move closer or use a saved pose")
+                return
+            moves = ["MEASURE", "Home", "rl_via", "rl_start"]
+        r = QtWidgets.QMessageBox.question(
+            self, "Auto start", " -> ".join(moves) + "\n(MEASURE = cap_probe from that pose)\n"
+            "rl_via -> rl_start passes ~3.5 cm from the centre cap; Spot moved back ~5 cm?\n"
+            "Path clear? E-stop in hand? (Esc aborts the sequence, not a running goto)")
+        if r != QtWidgets.QMessageBox.Yes:
+            return
+        self.auto = moves
+        self._say("[gui] auto: " + " -> ".join(moves))
+        self._auto_next()
+
+    def _auto_next(self):
+        if not self.auto:
+            self.auto = None
+            self._say("[gui] auto: at rl_start - check the caps image, then Start bridge")
+            return
+        name = self.auto.pop(0)
+        if name == "MEASURE":
+            # let the arm settle after a goto before taking frames
+            QtCore.QTimer.singleShot(1000, lambda: self.auto is not None and self.measure_board())
+            return
+        self.goto_target, self.goto_t0 = name, time.time()
+        self.ros.goto(name)
+        self._say(f"[gui] auto: goto {name}")
+
+    def _auto_abort(self, why):
+        self.auto = None
+        self._say(f"[gui] auto ABORTED: {why}")
+
     def stop(self):
+        if self.auto is not None:
+            self._auto_abort("Esc (a running goto is not stopped by the GUI: E-stop)")
         if self.running():
             self.ros.cmd("stop")
             pid = self.proc.processId()
@@ -397,11 +473,18 @@ class Window(QtWidgets.QWidget):
         if self.goto_target and self.ros.goto_result is not None:
             self._say(f"[gui] goto {self.goto_target}: result {self.ros.goto_result} "
                       f"after {time.time() - self.goto_t0:.1f} s")
+            ok = self.ros.goto_result
+            self.goto_target = None
+            if self.auto is not None:
+                self._auto_next() if ok else self._auto_abort("goto failed")
+        elif self.goto_target and self.auto is not None and time.time() - self.goto_t0 > 60.0:
+            self._auto_abort(f"goto {self.goto_target}: no result after 60 s")
             self.goto_target = None
         moving = self.running()
         for b in self.b_pose.values():
             b.setEnabled(not moving and self.goto_target is None)
-        self.b_start.setEnabled(not moving)
+        self.b_start.setEnabled(not moving and self.auto is None)
+        self.b_auto.setEnabled(not moving and self.auto is None and self.goto_target is None)
         s = self.ros.status
         if s is None:
             self.state.setText("bridge running, waiting for state" if moving else "bridge not running")

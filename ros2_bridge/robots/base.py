@@ -12,7 +12,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import JointState, Image, CameraInfo
+from sensor_msgs.msg import JointState, Image, CameraInfo, CompressedImage
 from std_msgs.msg import Empty
 from rosgraph_msgs.msg import Clock
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
@@ -51,13 +51,26 @@ class RobotBase(Node):
         self.hb_pub = self.create_publisher(Empty, "/arm_d_bridge/heartbeat", 10)
         self.img = self.cam_info = None
         self.img_t = None
-        self.q_hist = collections.deque(maxlen=400)      # (receive time, q) for camera tracking
+        self.q_hist = collections.deque(maxlen=1000)     # (header stamp, q) for camera tracking
         self._cam_subs = []
-        if args.board in ("aruco", "caps"):
-            qos = qos_profile_sensor_data if args.board == "caps" else 1   # lab camera QoS unknown
+        self._cam_node = None
+        if args.board in ("aruco", "caps") or getattr(args, "track", False):
+            qos = 1 if args.board == "aruco" else qos_profile_sensor_data   # lab camera QoS unknown
+            cam = self
+            if getattr(args, "track", False):
+                # own node and thread: in the main executor ~300 Hz joint states starve the image callback
+                # (live replay 2026-12-09: frames handled up to 18 s late)
+                from rclpy.executors import SingleThreadedExecutor
+                cam = self._cam_node = rclpy.create_node("arm_d_bridge_camera")
+                self._cam_exec = SingleThreadedExecutor()
+                self._cam_exec.add_node(cam)
+                threading.Thread(target=self._spin_cam, daemon=True).start()
+            topic = getattr(args, "track_topic", None) if getattr(args, "track", False) else None
+            topic = topic or self.prof["img"]
             self._cam_subs = [
-                self.create_subscription(Image, self.prof["img"], self._on_img, qos),
-                self.create_subscription(CameraInfo, self.prof["info"], lambda m: setattr(self, "cam_info", m), qos)]
+                cam.create_subscription(CompressedImage if topic.endswith("/compressed") else Image,
+                                        topic, self._on_img, qos),
+                cam.create_subscription(CameraInfo, self.prof["info"], lambda m: setattr(self, "cam_info", m), qos)]
         # Webots: pace on sim time (at RTF 0.70 wall pacing would run the policy at
         # ~29 Hz sim time). Hardware has no /clock -> wall clock.
         self.sim_t = None
@@ -100,9 +113,16 @@ class RobotBase(Node):
         self.qd = (np.array([msg.velocity[i] for i in idx]) if len(msg.velocity) >= len(msg.name)
                    else np.zeros(6))
         self.js_stamp = time.time()
-        self.q_hist.append((self.js_stamp, self.q.copy()))
+        st = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        self.q_hist.append((st if st > 0 else self.js_stamp, self.q.copy()))   # header clock, as the image
         if self.js_log is not None:          # step test: every sample with its stamp
             self.js_log.append((msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, self.q.copy()))
+
+    def _spin_cam(self):
+        try:
+            self._cam_exec.spin()
+        except Exception:            # rclpy shut down at the end of the run
+            pass
 
     def _on_img(self, m):
         self.img, self.img_t = m, time.time()
@@ -110,7 +130,7 @@ class RobotBase(Node):
     def drop_camera(self):
         """Unsubscribe the camera after measuring so webots_ros2 stops rendering it."""
         for sub in self._cam_subs:
-            self.destroy_subscription(sub)
+            (self._cam_node or self).destroy_subscription(sub)
         self._cam_subs = []
 
     def wait_until(self, t_sim_target, t_wall_target):

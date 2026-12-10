@@ -71,13 +71,13 @@ def make_action(name, target, duration=None):
 def print_plan(cur, target):
     print("joint   now[deg]  target   delta (Kortex path)")
     for i, (c, t) in enumerate(zip(cur, target)):
-        d = wrap180(t - c) if i in CONTINUOUS else (t % 360 - c % 360)
+        d = wrap180(t - c) if i in CONTINUOUS else (wrap180(t) - wrap180(c))   # limited joints: no wrap
         flag = "  <- near 180, direction ambiguous" if i in CONTINUOUS and abs(abs(d) - 180) < 5 else ""
         print(f"  j{i + 1}  {wrap180(c):8.1f}  {wrap180(t):7.1f}  {d:+7.1f}{flag}")
 
 
 def max_delta(cur, target):
-    return max(abs(wrap180(t - c)) if i in CONTINUOUS else abs(t % 360 - c % 360)
+    return max(abs(wrap180(t - c)) if i in CONTINUOUS else abs(wrap180(t) - wrap180(c))
                for i, (c, t) in enumerate(zip(cur, target)))
 
 

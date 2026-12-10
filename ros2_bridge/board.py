@@ -121,9 +121,12 @@ def measure_caps(node, core, prior, frames=20, timeout=20.0):
                   f"{CB.rot_err_deg(R, np.eye(3)):.1f} deg")
 
 
+STALE_IMG = 1.0                      # [s] older frames are skipped
+
+
 def track_step(node, tracker, last):
-    """Feed the newest camera frame to the CapTracker (core/cap_track.py). last: stamp of the frame used
-    before; returns the stamp now used."""
+    """Feed the newest camera frame to the CapTracker (core/cap_track.py). Image and joint times are header
+    stamps (one clock on max1). last: stamp of the frame used before; returns the stamp now used."""
     import core.cap_board as CB
     m, t = node.img, node.img_t
     if m is None or t is None or len(node.q_hist) < 2:
@@ -131,11 +134,14 @@ def track_step(node, tracker, last):
     st = (m.header.stamp.sec, m.header.stamp.nanosec)
     if st == last:
         return last
+    if st[0] > 0:
+        t = st[0] + st[1] * 1e-9     # header clock: the lag was fitted on header stamps, and callbacks queue up
     H = list(node.q_hist)
     T = np.array([h[0] for h in H])
     Q = np.unwrap(np.array([h[1] for h in H]), axis=0)
+    tracker.img_lag = T[-1] - t      # image behind the newest joint state, one clock
     ti = t - tracker.lag
-    if ti < T[0]:
+    if ti < T[0] or tracker.img_lag > STALE_IMG:
         return st
     q = np.array([np.interp(ti, T, Q[:, i]) for i in range(Q.shape[1])])
     tracker.update(t, q, CB.img_to_bgr(m))

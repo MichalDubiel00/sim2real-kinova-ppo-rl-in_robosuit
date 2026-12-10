@@ -40,7 +40,9 @@ HUE_LO, HUE_HI = 6, 160      # red = H <= HUE_LO or H >= HUE_HI (OpenCV H 0..179
 
 
 def img_to_bgr(m):
-    """sensor_msgs/Image -> BGR uint8 (rgb8, bgr8, rgba8, bgra8, mono8)."""
+    """sensor_msgs/Image or CompressedImage -> BGR uint8 (rgb8, bgr8, rgba8, bgra8, mono8; jpeg/png)."""
+    if hasattr(m, "format"):
+        return cv2.imdecode(np.frombuffer(m.data, np.uint8), cv2.IMREAD_COLOR)
     ch = {"rgb8": 3, "bgr8": 3, "rgba8": 4, "bgra8": 4, "mono8": 1}.get(m.encoding)
     if ch is None:
         raise ValueError(f"unsupported encoding {m.encoding}")

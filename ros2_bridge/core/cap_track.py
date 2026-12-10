@@ -19,16 +19,20 @@ LAG = 0.24                     # image age vs joint state [s]
 
 class CapTracker:
     def __init__(self, core, board_p, board_R, K, D=None, lag=LAG, sigma_px=8.0, drift=0.008,
-                 gate_px=60.0, p0=0.005, axes=(0, 1, 2), max_shift=0.06):
-        """drift: board speed scale [m/sqrt(s)] (process noise); p0: initial std of the measurement [m]."""
+                 gate_px=60.0, p0=0.005, axes=(0, 1, 2), max_shift=0.06, gate_max_px=200.0):
+        """drift: board speed scale [m/sqrt(s)] (process noise); p0: initial std of the measurement [m].
+        gate_max_px: cap on the search radius (lab 9.12: after 7 s blind it grew past 400 px and a lone cap
+        was taken for its neighbour, 35 mm jump; 120 px delayed a real 4 cm slide by 2.7 s)."""
         self.core, self.p0, self.R0 = core, np.asarray(board_p, float), np.asarray(board_R, float)
         self.K, self.D = np.asarray(K, float), (np.zeros(5) if D is None else np.asarray(D, float))
         self.lag, self.s2, self.q, self.gate, self.max_shift = lag, sigma_px ** 2, drift ** 2, gate_px, max_shift
+        self.gate_max = gate_max_px
         self.pts = LC.blob_points(core)
         self.m = np.zeros(3)
         self.m[list(axes)] = 1.0                       # free axes of d
         self.d, self.P, self.t = np.zeros(3), np.diag(self.m) * p0 ** 2 + np.eye(3) * 1e-10, None
         self.n_used = 0
+        self.img_lag = float("nan")      # set by the bridge: image stamp behind the newest joint state [s]
 
     def board(self):
         return self.p0 + self.d, self.R0
@@ -61,7 +65,7 @@ class CapTracker:
                 continue
             Hs[i] = self._jac(T_cb, uv, i)
             # search radius grows with the filter's own uncertainty
-            gate = max(self.gate, 3.0 * np.sqrt(np.trace(Hs[i] @ self.P @ Hs[i].T)))
+            gate = min(max(self.gate, 3.0 * np.sqrt(np.trace(Hs[i] @ self.P @ Hs[i].T))), self.gate_max)
             a_exp = np.pi * (f * CB.CAP_RADIUS / z[i]) ** 2
             for j, b in enumerate(blobs):
                 e = np.hypot(b[0] - uv[i, 0], b[1] - uv[i, 1])
@@ -90,4 +94,4 @@ class CapTracker:
         return n
 
     def text(self):
-        return f"trk {np.round(1000 * self.d).astype(int).tolist()}mm n{self.n_used}"
+        return f"trk {np.round(1000 * self.d).astype(int).tolist()}mm n{self.n_used} lag{self.img_lag:.2f}s"
