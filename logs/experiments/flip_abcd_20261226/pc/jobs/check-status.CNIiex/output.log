@@ -1,0 +1,26 @@
+bash: warning: setlocale: LC_ALL: cannot change locale (en_US.UTF-8)
+bash: warning: setlocale: LC_ALL: cannot change locale (en_US.UTF-8)
+logs/flip_abcd/smoke/A.log
+|    total_timesteps | 186635392 |
+|    success_rate     | 0         |
+|    fps              | 20        |
+|    total_timesteps  | 186635392 |
+Model saved to: /home/michal/flip_abcd.wE4Xer/logs/flip_abcd/smoke/A/ppo_board_final.zip
+logs/flip_abcd/smoke/B.log
+|    total_timesteps | 186635456 |
+|    success_rate     | 0         |
+|    fps              | 21        |
+|    total_timesteps  | 186635456 |
+Model saved to: /home/michal/flip_abcd.wE4Xer/logs/flip_abcd/smoke/B/ppo_board_final.zip
+logs/flip_abcd/smoke/C.log
+|    total_timesteps | 186635520 |
+|    success_rate    | 0         |
+|    fps             | 368       |
+|    total_timesteps | 186635520 |
+Model saved to: /home/michal/flip_abcd.wE4Xer/logs/flip_abcd/smoke/C/ppo_board_final.zip
+logs/flip_abcd/smoke/D.log
+|    total_timesteps | 186635584 |
+|    success_rate     | 0         |
+|    fps              | 21        |
+|    total_timesteps  | 186635584 |
+Model saved to: /home/michal/flip_abcd.wE4Xer/logs/flip_abcd/smoke/D/ppo_board_final.zip

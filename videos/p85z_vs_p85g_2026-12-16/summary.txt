@@ -1,0 +1,36 @@
+P85Z     look  base 0.20 seed 10000  SUCCESS    steps  133  peak    39 N  spot False
+P85G     start base 0.20 seed 10000  SUCCESS    steps  351  peak    61 N  spot False
+P85Gflip flip  base 0.20 seed 10000  SUCCESS    steps  146  peak    29 N  spot False
+P85Z     look  base 0.20 seed 10001  SUCCESS    steps  233  peak    61 N  spot False
+P85G     start base 0.20 seed 10001  SUCCESS    steps  389  peak    34 N  spot False
+P85Gflip flip  base 0.20 seed 10001  SUCCESS    steps  252  peak    33 N  spot False
+P85Z     look  base 0.20 seed 10002  SUCCESS    steps  683  peak    79 N  spot False
+P85G     start base 0.20 seed 10002  SUCCESS    steps 1108  peak    70 N  spot False
+P85Gflip flip  base 0.20 seed 10002  SUCCESS    steps 1024  peak    31 N  spot False
+P85Z     look  base 0.20 seed 10003  FORCE STOP steps  230  peak   122 N  spot False
+P85G     start base 0.20 seed 10003  SUCCESS    steps  292  peak    48 N  spot False
+P85Gflip flip  base 0.20 seed 10003  FORCE STOP steps 1369  peak   216 N  spot False
+P85Z     look  base 0.40 seed 10000  FORCE STOP steps  208  peak   277 N  spot False
+P85G     start base 0.40 seed 10000  SUCCESS    steps  941  peak    53 N  spot False
+P85Gflip flip  base 0.40 seed 10000  SUCCESS    steps  175  peak    40 N  spot False
+P85Z     look  base 0.40 seed 10001  SUCCESS    steps  275  peak    34 N  spot False
+P85G     start base 0.40 seed 10001  SUCCESS    steps  243  peak    39 N  spot False
+P85Gflip flip  base 0.40 seed 10001  FORCE STOP steps  124  peak    89 N  spot False
+P85Z     look  base 0.40 seed 10002  FAIL       steps 2000  peak    61 N  spot False
+P85G     start base 0.40 seed 10002  SUCCESS    steps  319  peak    27 N  spot False
+P85Gflip flip  base 0.40 seed 10002  SUCCESS    steps  568  peak    45 N  spot False
+P85Z     look  base 0.40 seed 10003  SUCCESS    steps  261  peak    37 N  spot False
+P85G     start base 0.40 seed 10003  SUCCESS    steps  389  peak    67 N  spot False
+P85Gflip flip  base 0.40 seed 10003  FORCE STOP steps  157  peak    81 N  spot False
+P85Z     look  base 0.62 seed 10000  FORCE STOP steps   64  peak    88 N  spot False
+P85G     start base 0.62 seed 10000  FORCE STOP steps  192  peak   659 N  spot True
+P85Gflip flip  base 0.62 seed 10000  FORCE STOP steps   50  peak    87 N  spot False
+P85Z     look  base 0.62 seed 10001  FORCE STOP steps  567  peak   597 N  spot True
+P85G     start base 0.62 seed 10001  SUCCESS    steps  193  peak    46 N  spot False
+P85Gflip flip  base 0.62 seed 10001  SUCCESS    steps  305  peak    34 N  spot False
+P85Z     look  base 0.62 seed 10002  FORCE STOP steps  179  peak    90 N  spot False
+P85G     start base 0.62 seed 10002  SUCCESS    steps  338  peak    37 N  spot False
+P85Gflip flip  base 0.62 seed 10002  SUCCESS    steps  229  peak    67 N  spot False
+P85Z     look  base 0.62 seed 10003  SUCCESS    steps  335  peak    64 N  spot False
+P85G     start base 0.62 seed 10003  FORCE STOP steps   69  peak   117 N  spot False
+P85Gflip flip  base 0.62 seed 10003  SUCCESS    steps  485  peak    45 N  spot False

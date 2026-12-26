@@ -78,15 +78,28 @@ SCENE_P85F = dict(SCENE_P85B, name="p85f", cfg=os.path.join(_REPO, "training/con
                   model=os.path.join(_REPO, "models/arm_p85f.zip"))
 SCENE_P85G = dict(SCENE_P85F, name="p85g", cfg=os.path.join(_REPO, "training/configs/arm_p85g.yaml"),
                   model=os.path.join(_REPO, "models/arm_p85g.zip"))
+# P85G started from rl_look with the wrist flipped (docs 6.108): same tool pose and camera view as rl_look,
+# P85G's wrist branch; j6 = +3pi/2 (the obs holds raw angles: sim 50/56 vs 39/56 with -pi/2 at base 0.20).
+SCENE_P85G_FLIP = dict(SCENE_P85G, name="p85g_flip",
+                       init_qpos_override=[0.0, -0.5568, -2.5011, 3.14159265, -0.2007, 4.71238898])
+# P85GF2 (docs 6.108): P85G fine-tuned from the flipped rl_look; start pose comes from its config.
+SCENE_P85GF2 = dict(SCENE_P85G, name="p85gf2", cfg=os.path.join(_REPO, "training/configs/arm_p85gf2.yaml"),
+                    model=os.path.join(_REPO, "models/arm_p85gf2.zip"))
+# P85G fine-tuned in the measure loop from the flipped rl_look (docs 6.109); start pose comes from its config.
+SCENE_P85GL = dict(SCENE_P85G_FLIP, name="p85gl", cfg=os.path.join(_REPO, "training/configs/arm_p85gl.yaml"),
+                   model=os.path.join(_REPO, "models/arm_p85gl.zip"))
 SCENES = {"arm_d": SCENE_ARM_D, "p8f": SCENE_P8F, "ps": SCENE_PS, "ph": SCENE_PH, "p85": SCENE_P85,
           "p85b": SCENE_P85B, "p85s": SCENE_P85S, "p85f": SCENE_P85F,
-          "p85g": SCENE_P85G}
+          "p85g": SCENE_P85G, "p85g_flip": SCENE_P85G_FLIP, "p85gf2": SCENE_P85GF2,
+          "p85gl": SCENE_P85GL}
 
 # Training noise switched off for the core (posture, stand-off, board, perception, delay, gains).
-NOMINAL_OVERRIDES = dict(board_pos_noise=0.0, percep_pos_bias=0.0, percep_pos_noise=0.0,
+# Measure, tracking, policy and mock must share one local layout. Apply the measured rotation only once.
+NOMINAL_OVERRIDES = dict(board_pos_noise=0.0, board_rot_noise=None,
+                         percep_pos_bias=0.0, percep_pos_noise=0.0,
                          percep_axis_noise=0.0, base_z_noise=0.0, base_z_range=None, base_x_noise=0.0,
                          action_delay_steps=None, gain_noise_lin=None, gain_noise_rot=None,
-                         joint_acc_limits_noise=None, target_wall=None, force_guard=None, slow_zone=None, board_slip=None, has_renderer=False, has_offscreen_renderer=False,
+                         joint_acc_limits_noise=None, target_wall=None, force_guard=None, slow_zone=None, board_slip=None, loop_reset=None, rub_guard=None, has_renderer=False, has_offscreen_renderer=False,
                          use_camera_obs=False)
 
 CONTINUOUS = (0, 3, 5)          # j1, j4, j6: unlimited in robosuite and Kortex
@@ -148,6 +161,8 @@ class ObsCore:
             sys.path.insert(0, os.path.join(_REPO, "training"))
             from train_board import env_kwargs_from_cfg
             cfg = yaml.safe_load(open(scene["cfg"]))
+            if scene.get("init_qpos_override") is not None:
+                cfg["init_qpos"] = list(scene["init_qpos_override"])
             kw = env_kwargs_from_cfg(cfg)
             kw.update(NOMINAL_OVERRIDES)
             self.env = ButtonBoardEnv(**kw)
@@ -347,8 +362,7 @@ class ObsCore:
 
     def placement(self, cfg, board_p, board_R, max_turn_deg=10.0):
         """Is the measured board where training put it? cfg: the scene's training config. Returns (ok, text with
-        the Spot move that fixes it). The turn limit is a guess: training never turned the board and the
-        camera reads 3-5 deg too much."""
+        the Spot move that fixes it). The yaw limit is an operator threshold shared across scenes."""
         p = np.asarray(board_p, dtype=np.float64)
         tol, tx = cfg.get("board_pos_noise", 0.06), cfg.get("base_x_noise", 0.0)
         z0, dz = self.env.KINOVA_BASE_Z, cfg.get("base_z_noise", 0.0)

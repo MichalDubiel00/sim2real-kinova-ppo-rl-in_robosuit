@@ -93,6 +93,22 @@ class ButtonBoardEnv(ManipulationEnv):
                              a per-episode threshold [N] shifts the board horizontally along the push by `step` [m]
                              (Spot sliding, at most `max` in total); the target observation follows the shift
                              `delay` control steps later (camera tracking, docs 6.101)
+        board_rot_noise:     [yaw, pitch, roll] or None: per-episode board rotation about its back-face centre [deg],
+                             each uniform in +/- a or in [lo, hi] (lab 11.12: yaw 4-9 deg, roll -3 deg; docs 6.107)
+        loop_reset:          dict(btn_steps, shift=[lo, hi], shift_max) or None: the bridge's measure loop (docs 6.109).
+                             After every latched target, and after `btn_steps` control steps without one (retry of the
+                             same target), the arm is put back at init_qpos at rest (the Kortex return move, not counted
+                             in the horizon); the board moves by a random step of length in `shift` [m] (Spot moving,
+                             at most `shift_max` from its episode pose); the observed board is re-measured: slip seen
+                             = slip done, new perception bias and axis noise; command filters, delay queue and
+                             filtered force restart from zero
+        rub_guard:           dict(contact, stop[, cost]) or None: grip-point travel along the board (world y-z) while
+                             the filtered contact force is >= `contact` [N] at both ends of a control step adds up;
+                             a stretch longer than `stop` [m]
+                             ends the episode as a failure (cost as force_trip_cost); `cost` per cm of such travel;
+                             leaving contact resets the stretch (docs 6.108)
+        force_cost:          dict(above, k) or None: per control step -k * (F_peak - above) / above, capped at 3,
+                             F_peak = filtered contact force over the step [N] (docs 6.107)
         force_guard:         dict(lo, hi, stop, delay) or None: the bridge's contact force limit; motion into the
                              contact is scaled down from lo to hi [N], `stop` ends the episode as a failure,
                              delay [s] = wrench + driver dead time
@@ -168,6 +184,7 @@ class ButtonBoardEnv(ManipulationEnv):
         joint_vel_limit_mode="clip",
         eef_twist_limits=None,
         init_qpos=None,
+        init_qpos_to=None,
         spot_body=False,
         spot_front_cam=False,
         obs_acc_saturation=False,
@@ -211,8 +228,12 @@ class ButtonBoardEnv(ManipulationEnv):
         target_wall=None,
         force_guard=None,
         force_trip_cost=25.0,
+        force_cost=None,
+        rub_guard=None,
         slow_zone=None,
         board_slip=None,
+        board_rot_noise=None,
+        loop_reset=None,
         **kwargs,
     ):
         self.use_object_obs = use_object_obs
@@ -239,8 +260,18 @@ class ButtonBoardEnv(ManipulationEnv):
         self.target_wall = None if target_wall is None else dict(target_wall)
         self.force_guard = None if force_guard is None else dict(force_guard)
         self.force_trip_cost = float(force_trip_cost)
+        self.force_cost = None if force_cost is None else dict(force_cost)
+        self.rub_guard = None if rub_guard is None else dict(rub_guard)
         self.slow_zone = None if slow_zone is None else dict(slow_zone)
         self.board_slip = None if board_slip is None else dict(board_slip)
+        self.loop_reset = None if loop_reset is None else dict(loop_reset)
+        self._loop_off = np.zeros(3)
+        self._loop_k, self._loop_kt, self._loop_back, self._loop_retry, self._loop_steps = 0, 0, 0, 0, []
+        self.board_rot_noise = None
+        if board_rot_noise is not None:
+            a = np.radians(np.asarray(board_rot_noise, float))
+            self.board_rot_noise = np.stack([-a, a], 1) if a.ndim == 1 else a      # [3, (lo, hi)]
+        self._board_R = np.eye(3)
         self._slip_off = np.zeros(3)
         self._slip_seen = np.zeros(3)
         self._rob_geom = None
@@ -289,6 +320,11 @@ class ButtonBoardEnv(ManipulationEnv):
         # camera sees the floor); a 6-value list overrides it (docs 6.42).
         self.init_qpos = (None if init_qpos is None
                           else np.asarray(init_qpos, dtype=np.float64))
+        # Start-pose curriculum (docs 6.104): start = init_qpos + alpha * (init_qpos_to - init_qpos). Without the
+        # training callback alpha = 1 (evaluation starts at init_qpos_to).
+        self.init_qpos_to = None if init_qpos_to is None else np.asarray(init_qpos_to, dtype=np.float64)
+        self._start_amax, self._start_band, self._start_front, self._start_p0 = 1.0, 0.1, 1.0, 0.0
+        self._start_alpha = 0.0
         # Spot body under the arm, measured from Webots Spot.proto (2026-10-01) incl. box
         # rotations; arm base frame: X -0.729..+0.266, Y +-0.139, Z -0.202..+0.002.
         # Off by default (changes the task vs runs 6.1-6.41).
@@ -467,6 +503,13 @@ class ButtonBoardEnv(ManipulationEnv):
                                      self.board_pos_noise, size=2)
         self._board_y = self.BOARD_Y + yz_noise[0]
         self._board_z = self.BOARD_Z + yz_noise[1]
+        # Board rotation: the instance BUTTON_FACES shadows the class layout for this episode.
+        self._board_R = np.eye(3)
+        if self.board_rot_noise is not None:
+            y, p, r = np.random.uniform(self.board_rot_noise[:, 0], self.board_rot_noise[:, 1])
+            self._board_R = T.euler2mat([r, p, y])
+        self.BUTTON_FACES = [(tuple(self._board_R @ np.asarray(o)), tuple(self._board_R @ np.asarray(n)))
+                             for o, n in type(self).BUTTON_FACES]
 
         # Arm at Spot height; base_x_offset = Spot parked closer to the wall.
         # set_base_xpos() places the pedestal BOTTOM (bottom_offset is negative).
@@ -596,7 +639,7 @@ class ButtonBoardEnv(ManipulationEnv):
         ry = np.array([[0.0, 0.0, -1.0],
                        [0.0, 1.0, 0.0],
                        [1.0, 0.0, 0.0]])
-        bq = T.mat2quat(rx @ ry)  # xyzw
+        bq = T.mat2quat(self._board_R @ rx @ ry)  # xyzw
         self._board_obj.get_obj().set(
             "quat", f"{bq[3]:.6f} {bq[0]:.6f} {bq[1]:.6f} {bq[2]:.6f}")
 
@@ -678,6 +721,16 @@ class ButtonBoardEnv(ManipulationEnv):
     # ------------------------------------------------------------------
 
     def _reset_internal(self):
+        if self.init_qpos_to is not None and self.init_qpos is not None:
+            m, u = self._start_amax, np.random.rand()
+            if u < self._start_p0:
+                a = 0.0                          # keep the original start pose (P85H forgot it: 94 -> 86/100)
+            elif u < self._start_p0 + self._start_front:
+                a = 1.0 if m >= 1.0 else np.random.uniform(max(0.0, m - self._start_band), m)
+            else:
+                a = np.random.uniform(0.0, m)
+            self._start_alpha = float(a)
+            self.robots[0].init_qpos = self.init_qpos + a * (self.init_qpos_to - self.init_qpos)
         super()._reset_internal()
 
         for i in range(self.N_BUTTONS):
@@ -714,6 +767,7 @@ class ButtonBoardEnv(ManipulationEnv):
         self._rob_geom = None            # the model may be new after a hard reset
         self._reset_force()
         self._reset_slip()
+        self._loop_k, self._loop_kt, self._loop_back, self._loop_retry, self._loop_steps = 0, 0, 0, 0, []
         # Reset shaping state (reward v2)
         self._prev_dist = None
         self._prev_target = None
@@ -906,6 +960,7 @@ class ButtonBoardEnv(ManipulationEnv):
 
     def _reset_slip(self):
         b = self.board_slip
+        self._loop_off = np.zeros(3)
         self._set_slip(np.zeros(3))
         self._slip_hist = [np.zeros(3)]
         self._slip_seen = np.zeros(3)
@@ -921,25 +976,86 @@ class ButtonBoardEnv(ManipulationEnv):
         F = self._board_push()
         h = np.array([F[0], F[1], 0.0])
         self._slip_cool = max(self._slip_cool - 1, 0)
+        rel = self._slip_off - self._loop_off   # `max` holds per loop leg
         if (np.linalg.norm(F) >= self._slip_f and np.linalg.norm(h) > 1e-6 and self._slip_cool == 0
-                and np.linalg.norm(self._slip_off) < b["max"]):
-            off = self._slip_off + h / np.linalg.norm(h) * np.random.uniform(*b["step"])
+                and np.linalg.norm(rel) < b["max"]):
+            off = rel + h / np.linalg.norm(h) * np.random.uniform(*b["step"])
             n = np.linalg.norm(off)
-            self._set_slip(off * min(1.0, b["max"] / n))
+            self._set_slip(self._loop_off + off * min(1.0, b["max"] / n))
             self._slip_cool = 2              # one slide per event, not one per step
         self._slip_hist.append(self._slip_off.copy())
         self._slip_hist = self._slip_hist[-(self._slip_delay + 1):]
         self._slip_seen = self._slip_hist[0]
+
+    def _loop_return(self):
+        """Back at the start pose after a Kortex return move and a fresh Measure (loop_reset)."""
+        r, L = self.robots[0], self.loop_reset
+        self.sim.data.qpos[r._ref_joint_pos_indexes] = r.init_qpos
+        self.sim.data.qvel[r._ref_joint_vel_indexes] = 0.0
+        u = np.random.normal(size=3)
+        off = self._slip_off + u / np.linalg.norm(u) * np.random.uniform(*L["shift"])
+        n = np.linalg.norm(off)
+        self._set_slip(off * min(1.0, L["shift_max"] / n) if n > 0 else off)
+        self._loop_off = self._slip_off.copy()
+        self.sim.forward()
+        r.part_controllers["right"].reset_goal()
+        if self._delay_buf is not None:
+            self._delay_buf = [np.zeros(self.action_dim) for _ in range(self._delay_d)]
+        self._ema_state = None if self.action_ema is None else np.zeros(6)
+        self._v_cmd_prev = self._prev_cmd = self._prev_action = None
+        self._prev_dist = self._prev_target = self._prev_dir_phi = None
+        self._prev_depress = self._prev_depress_target = None
+        self._slip_hist = [self._slip_off.copy()]
+        self._slip_seen = self._slip_off.copy()
+        self._bias_pos = np.random.uniform(-self.percep_pos_bias, self.percep_pos_bias, size=3)
+        self._bias_axis = np.random.normal(0.0, self.percep_axis_noise, size=3)
+        self._force, self._force_hist, self._force_step = np.zeros(3), [], 0.0   # peak and trip kept
+        self._loop_k = 0
+        self._loop_back += 1
+        self._update_observables(force=True)
 
     def _reset_force(self):
         self._force = np.zeros(3)            # low-passed contact force on the arm [N]
         self._force_peak = 0.0
         self._force_hist = []
         self._force_trip = False
+        self._force_step = 0.0               # peak over the current control step [N]
+        self._rub_prev, self._rub_run, self._rub_max, self._rub_dl, self._rub_trip = None, 0.0, 0.0, 0.0, False
+        self._rub_f_prev = 0.0
+
+    def set_start_curriculum(self, amax, band, front, p0=0.0):
+        """Start-pose curriculum (docs 6.104): alpha_max, frontier band width, share of frontier episodes,
+        share of episodes at alpha = 0."""
+        self._start_amax, self._start_band = float(amax), float(band)
+        self._start_front, self._start_p0 = float(front), float(p0)
+
+    def get_start_curriculum(self):
+        return self._start_amax, self._start_band, self._start_front, self._start_p0
 
     def set_force_stop(self, v):
         """Episode-ending contact force [N] (curriculum, docs 6.96)."""
         self.force_guard["stop"] = float(v)
+
+    def set_rub_stop(self, v):
+        self.rub_guard["stop"] = float(v)
+
+    def get_rub_stop(self):
+        return None if self.rub_guard is None else self.rub_guard["stop"]
+
+    def _update_rub(self):
+        """Sideways travel over the last control step while the filtered contact force stayed above threshold."""
+        p = np.array(self.sim.data.site_xpos[self.robots[0].eef_site_id[self.robots[0].arms[0]]])
+        dl = 0.0 if self._rub_prev is None else float(np.hypot(*(p - self._rub_prev)[1:]))
+        self._rub_prev = p
+        f = float(np.linalg.norm(self._force))           # in contact at both ends of the step, not just a touch inside it
+        held, self._rub_f_prev = f >= self.rub_guard["contact"] and self._rub_f_prev >= self.rub_guard["contact"], f
+        if held:
+            self._rub_dl = dl
+            self._rub_run += dl
+        else:
+            self._rub_dl, self._rub_run = 0.0, 0.0
+        self._rub_max = max(self._rub_max, self._rub_run)
+        self._rub_trip = self._rub_trip or self._rub_run > self.rub_guard["stop"]
 
     def get_force_stop(self):
         return None if self.force_guard is None else self.force_guard["stop"]
@@ -960,6 +1076,7 @@ class ButtonBoardEnv(ManipulationEnv):
         self._force += min(1.0, self.model_timestep / 0.02) * (F - self._force)
         f = float(np.linalg.norm(self._force))
         self._force_peak = max(self._force_peak, f)
+        self._force_step = max(self._force_step, f)
         self._force_trip = self._force_trip or f >= self.force_guard["stop"]
         self._force_hist.append(self._force.copy())
         n = int(round(self.force_guard.get("delay", 0.1) / self.model_timestep))
@@ -1289,9 +1406,18 @@ class ButtonBoardEnv(ManipulationEnv):
                 r_action -= self.action_rate_cost * float(np.sum(np.square(delta)))
             self._prev_action = action.copy()
 
+        r_rub = 0.0
+        if self.rub_guard is not None and self.rub_guard.get("cost"):
+            r_rub = -self.rub_guard["cost"] * 100.0 * self._rub_dl
+        r_force = 0.0
+        if self.force_cost is not None:      # per control step, linear above the threshold, capped at 3x
+            thr = self.force_cost["above"]
+            r_force = -self.force_cost["k"] * min(3.0, max(0.0, (self._force_step - thr) / thr))
+        self._force_step = 0.0
+
         total = (r_shape + r_dense + r_depress + press_bonus + r_complete
                  + r_collision + r_action + r_finger_misuse + r_contact_speed
-                 + r_approach + r_acc + r_dir)
+                 + r_approach + r_acc + r_dir + r_force + r_rub)
 
         return total * self.reward_scale / self.REWARD_NORM
 
@@ -1348,15 +1474,32 @@ class ButtonBoardEnv(ManipulationEnv):
         the completion bonus is a terminal reward, no post-success loitering."""
         if self.board_slip is not None:
             self._step_slip()
+        if self.rub_guard is not None:
+            self._update_rub()
         reward, done, info = super()._post_action(action)
         success = self._check_success()
-        if self._force_trip and not success:
+        if (self._force_trip or self._rub_trip) and not success:
             reward -= self.force_trip_cost * self.reward_scale / self.REWARD_NORM
             done = True
         if success:
             done = True
+        if self.loop_reset is not None:
+            self._loop_k += 1
+            self._loop_kt += 1
+            if self._current_idx > len(self._loop_steps):          # target latched this step
+                self._loop_steps.append(self._loop_kt)              # steps on this target, retries included
+                self._loop_kt = 0
+                if not done:
+                    self._loop_return()
+            elif not done and self._loop_k >= self.loop_reset["btn_steps"]:
+                self._loop_retry += 1
+                self._loop_return()
+            info["loop_back"], info["loop_retry"] = self._loop_back, self._loop_retry
+            info["btn_steps"] = list(self._loop_steps)
         info["is_success"] = bool(success)
         info["force_peak"], info["force_trip"] = float(self._force_peak), bool(self._force_trip)
+        info["rub_max"], info["rub_trip"] = float(self._rub_max), bool(self._rub_trip)
+        info["start_alpha"] = self._start_alpha
         info["slip"] = float(np.linalg.norm(self._slip_off))
         return reward, done, info
 

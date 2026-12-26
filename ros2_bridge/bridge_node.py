@@ -29,6 +29,8 @@ import numpy as np
 import rclpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from core.run_timing import Timeline
+from core.flip_start import PROFILES, at_pose
 from core.obs_core import ObsCore, RefPlant, JointUnwrapper, SCENES, _quat2mat, wrap_pi
 from core.twist_out import ActionToTwist, StaticTwist, ALPHA_ROBOSUITE, BETA_ROBOSUITE
 from core.safety import wall_for, VirtualWall
@@ -127,6 +129,34 @@ def retreat(node, core, board_R, unw, period, dist, speed=0.1):
     node.send_zero()
 
 
+def settled_retreat(node, core, before, normal, dist, trace):
+    """Observe the stop on labpy. Never extend the reverse command to pass the check."""
+    # Do not let a wrench callback reissue the last twist while waiting for joints.
+    with node._lock:
+        node._cmd = None
+    def clearance():
+        after = core.grip_pose(node.q + node.q_offset)[0]
+        return float((before - after) @ normal)
+
+    initial = clearance()
+    stamp = node.js_stamp
+    t0 = time.monotonic()
+    settled = False
+    while not node.fault and time.monotonic()-t0 < .65:
+        node.spin_for(.025)
+        if node.js_stamp <= stamp:
+            continue
+        stamp = node.js_stamp
+        if time.monotonic()-t0 >= .20 and np.max(np.abs(node.qd)) < .04:
+            settled = True
+            break
+    final = clearance()
+    ok = bool(settled and not node.fault and np.isfinite(final) and final >= .8*dist)
+    trace.emit("retreat_check", initial_m=initial, final_m=final, settled=settled, ok=ok, fault=node.fault)
+    print(f"[retreat] at stop {initial*1000:.2f} mm, latest {final*1000:.2f} mm, settled={settled}")
+    return ok
+
+
 def run_step_test(node, core, args, wall, now, period, unw):
     """Twist pulses (no policy, no filter), log /joint_states, analyse.
     Start from the home pose; +A/-A pulses return near it."""
@@ -212,8 +242,14 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
     from std_msgs.msg import String
     status_pub = node.create_publisher(String, "/rl_supervisor/status", 10)
     done = {}                                   # target -> "pressed" | "skipped"
+    for t in filter(None, (args.done or "").split(",")):
+        done[int(t)] = OP.PRESSED              # latched in an earlier run of the loop (pressed wall)
+    if done:
+        print(f"[bridge] already latched: {sorted(done)}")
 
     def publish_status(**kw):
+        if args.timeline.path:
+            kw.update(sequence_id=args.timeline.path.stem, attempt_id=args.timeline.attempt)
         status_pub.publish(String(data=json.dumps(kw)))
     warned_near = warned_long = False
     print(f"[bridge] target sequence: {seq}")
@@ -289,6 +325,8 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
                 break
             out = (out + " " + d_w).strip()
         out = (out + " " + node.output(v, w, q)).strip()
+        if k == 0:
+            args.timeline.emit("first_output", send=bool(getattr(node, "send", False)))
         if getattr(node, "fault", None):
             node.send_zero()
             node.get_logger().error(f"[force] {node.fault} - end of run")
@@ -298,6 +336,8 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
         dist = float(obs["target_distance"][0])
         align = float(np.degrees(obs["eef_align_with_target"][0]))
         ev = op.poll() if op else None
+        if ev is not None:
+            args.timeline.emit("operator_received", decision=str(ev[0]))
         publish_status(state="running", step=k, target=int(tgt), seq=[int(x) for x in seq], idx=si,
                        done={str(t): r for t, r in done.items()}, dist=round(dist, 4), align=round(align, 1),
                        v=round(float(np.linalg.norm(v)), 3), w=round(float(np.linalg.norm(w)), 3),
@@ -372,10 +412,13 @@ def run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_
         print(f"[supervisor] result: {sum(1 for _, ok_t, _ in reached if ok_t)}/{len(seq)} targets "
               f"{'pressed (operator)' if op else 'reached'}: "
               + ", ".join(f"btn{t} {'OK' if o else '--'} {n} st." for t, o, n in reached))
+    # A persistent loop must never retreat or advance on STOP, stale joints or timeout.
+    if getattr(args, "persistent", False) and len(reached) != len(seq):
+        return 1
     return 0
 
 
-def parse_args():
+def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--backend", choices=BACKENDS, default="dry")
     ap.add_argument("--scene", choices=list(SCENES), default="arm_d",
@@ -473,6 +516,9 @@ def parse_args():
     ap.add_argument("--force-limit", type=float, default=50.0,
                     help="[labpy] contact force [N] at which motion into the contact is zero; needs "
                          "kortex_wrench_pub.py on max1; 0 = off (70 until 9.12: contacts over ~40 N slid the lying Spot)")
+    ap.add_argument("--done", default="",
+                    help="[sequence] targets latched before this run, e.g. 0,2 (measure-between-buttons loop: "
+                         "the pressed wall keeps off them)")
     ap.add_argument("--retreat", type=float, default=None,
                     help="[labpy] after the loop back away from the board by this many metres (default off)")
     ap.add_argument("--no-switch", action="store_true",
@@ -498,20 +544,41 @@ def parse_args():
                     help="[ik] per-step shift multiplier (1 = v*dt; >1 compensates controller lag)")
     ap.add_argument("--ik-horizon", type=float, default=0.05,
                     help="[ik] trajectory point time_from_start [s]; = loop period")
-    args = ap.parse_args()
+    ap.add_argument("--flip-profile", choices=[p.name for p in PROFILES],
+                    help="experimental P85GL start at the five-cap measurement pose")
+    args = ap.parse_args(argv)
+    if args.flip_profile and (args.scene != "p85gl" or args.home or args.home_safe or args.skip_check
+                              or args.backend != "labpy"):
+        ap.error("--flip-profile needs p85gl/labpy, external positioning and start checks")
     args.home = args.home or args.home_safe
     return args
 
 
-def main():
-    args = parse_args()
-
-    from stable_baselines3 import PPO
+def scene_for(args):
     scene = SCENES[args.scene]
-    model_path = args.model or scene["model"]
-    print(f"[bridge] loading the core (MuJoCo, {args.scene} scene) and the policy {model_path}...")
-    core = ObsCore(scene)
-    model = PPO.load(model_path, device="cpu")
+    if args.flip_profile:
+        scene = dict(scene, init_qpos_override=np.radians(at_pose(args.flip_profile).degrees).tolist())
+    return scene
+
+
+def main(args=None, session=None):
+    if args is None:
+        args = parse_args()
+    args.persistent = session is not None
+    trace = args.timeline = session.trace if session else Timeline.child()
+    scene = scene_for(args)
+    if session:
+        core, model = session.resources(args)
+    else:
+        from stable_baselines3 import PPO
+        model_path = args.model or scene["model"]
+        print(f"[bridge] loading the core (MuJoCo, {args.scene} scene) and the policy {model_path}...")
+        trace.emit("core_start")
+        core = ObsCore(scene)
+        trace.emit("core_end")
+        trace.emit("ppo_start")
+        model = PPO.load(model_path, device="cpu")
+        trace.emit("ppo_end")
     if args.target_wall is None:
         import yaml
         cfg = yaml.safe_load(open(scene["cfg"])) if "cfg" in scene else {}
@@ -633,6 +700,8 @@ def main():
             tracker = CapTracker(core, board_p, board_R, np.array(ci.k).reshape(3, 3),
                                  np.array(ci.d) if len(ci.d) else None,
                                  lag=LAG if args.track_lag is None else args.track_lag)
+            if session:
+                tracker.pts = session.latched_points(tracker.pts)
             print(f"[track] camera tracking on from board {np.round(board_p, 4)}, image age {tracker.lag:.2f} s")
 
         def board_now():
@@ -690,10 +759,10 @@ def main():
         # ---- 4. FK check
         unw = JointUnwrapper(core.init_qpos)
         if getattr(node, "fk_only", False):
-            ok, rep = start_pose_check(node, core)
+            ok, rep = start_pose_check(node, core, tol=np.radians(1) if args.flip_profile else .03)
             print("[start pose check]\n  " + rep)
             if not ok and not args.skip_check:
-                node.get_logger().error("arm is not at the scene start pose (rl_start) - use --home")
+                node.get_logger().error(f"arm is not at the expected start: {args.flip_profile or args.scene}")
                 return 1
         else:
             ok, rep = startup_check(node, core, unw, board_p, board_R)
@@ -753,15 +822,39 @@ def main():
         rc = run_policy(node, core, model, to_twist, args, wall, board_p, board_R, board_now, unw, period)
         # off by default: backing away from the board moves toward Spot and its camera
         dist = args.retreat if args.retreat is not None else 0.0
+        if args.persistent and (rc or getattr(node, "fault", None)):
+            return 1
         if dist > 0 and getattr(node, "send", False):
+            if args.flip_profile or args.persistent:
+                if rc or node.fault:
+                    return 1
+                before = core.grip_pose(node.q + node.q_offset)[0]
+            trace.emit("retreat_start")
             retreat(node, core, board_R, unw, period, dist)
+            if args.flip_profile or args.persistent:
+                if not settled_retreat(node, core, before, np.asarray(board_R)[:, 0], dist, trace):
+                    node.get_logger().error(f"Return cancelled: {node.fault or 'retreat not confirmed'}")
+                    return 1
+            trace.emit("retreat_end")
         return rc
     except KeyboardInterrupt:
         print("\n[bridge] interrupted")
+        if args.flip_profile or args.persistent:
+            return 1
     finally:
         node.stop_all()
+        if session and args.track and getattr(node, "_cam_node", None) is not None:
+            node._cam_exec.shutdown()
+            node._cam_node.destroy_node()
         node.destroy_node()
-        rclpy.shutdown()
+        if session and isinstance(to_twist, RefTwist):
+            to_twist.plant.env.close()
+        try:
+            rclpy.shutdown()
+        except RuntimeError as e:            # zenoh: "Failed to close the session" after a finished run
+            print(f"[bridge] rclpy shutdown: {e}")
+            if session:
+                raise
     return 0
 
 

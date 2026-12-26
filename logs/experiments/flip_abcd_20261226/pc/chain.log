@@ -1,0 +1,19 @@
+2026-12-22 22:52 RUNNING base-normal (attempt 1) logs/flip_abcd/jobs/base-normal.aecuc67l
+2026-12-22 23:04 RUNNING A-train (attempt 1) logs/flip_abcd/jobs/A-train.vhi_ym01
+2026-12-22 23:06 STOPPED by signal
+2026-12-22 23:06 RUNNING A-train (attempt 1) logs/flip_abcd/jobs/A-train.iu73vo87
+2026-12-23 07:35 RUNNING A-normal (attempt 1) logs/flip_abcd/jobs/A-normal.qi073v74
+2026-12-23 07:46 RUNNING B-train (attempt 1) logs/flip_abcd/jobs/B-train.ilb1o1o4
+2026-12-24 06:56 RUNNING B-normal (attempt 1) logs/flip_abcd/jobs/B-normal.59fbyf8w
+2026-12-24 07:06 RUNNING C-train (attempt 1) logs/flip_abcd/jobs/C-train.h3w62rq3
+2026-12-25 00:57 RUNNING C-normal (attempt 1) logs/flip_abcd/jobs/C-normal.n4r0eowh
+2026-12-25 01:05 RUNNING C-stress (attempt 1) logs/flip_abcd/jobs/C-stress.vvtvs3ep
+2026-12-25 01:15 RUNNING D-train (attempt 1) logs/flip_abcd/jobs/D-train.frlvrxsp
+2026-12-26 01:12 RUNNING D-normal (attempt 1) logs/flip_abcd/jobs/D-normal.192_e02u
+2026-12-26 01:20 RUNNING D-stress (attempt 1) logs/flip_abcd/jobs/D-stress.8xdzvj8y
+2026-12-26 01:29 RUNNING base-stress (attempt 1) logs/flip_abcd/jobs/base-stress.7586v4ad
+2026-12-26 01:43 RUNNING final-base (attempt 1) logs/flip_abcd/jobs/final-base.4lk7t6kl
+2026-12-26 01:55 RUNNING final-best (attempt 1) logs/flip_abcd/jobs/final-best.y7tfwsin
+2026-12-26 02:03 RUNNING final-base-stress (attempt 1) logs/flip_abcd/jobs/final-base-stress.zaiuea1v
+2026-12-26 02:17 RUNNING final-best-stress (attempt 1) logs/flip_abcd/jobs/final-best-stress.4tlkls_0
+2026-12-26 02:28 DONE, candidate C, see REPORT.md

@@ -1,0 +1,64 @@
+\begin{thebibliography}{10}
+\providecommand{\url}[1]{\texttt{#1}}
+\providecommand{\urlprefix}{URL }
+\providecommand{\doi}[1]{https://doi.org/#1}
+
+\bibitem{aljalbout2024action}
+Aljalbout, E., Frank, F., Karl, M., van~der Smagt, P.: On the role of the
+  action space in robot manipulation learning and sim-to-real transfer. IEEE
+  Robotics and Automation Letters  \textbf{9}(6),  5895--5902 (2024)
+
+\bibitem{da2025survey}
+Da, L., Turnau, J., Kutralingam, T.P., Velasquez, A., Shakarian, P., Wei, H.: A
+  survey of sim-to-real methods in {RL}: Progress, prospects and challenges
+  with foundation models. arXiv preprint arXiv:2502.13187  (2025)
+
+\bibitem{fujita2018clipped}
+Fujita, Y., Maeda, S.i.: Clipped action policy gradient. In: International
+  Conference on Machine Learning (ICML). PMLR, vol.~80, pp. 1597--1606 (2018)
+
+\bibitem{katsikopoulos2003delays}
+Katsikopoulos, K.V., Engelbrecht, S.E.: Markov decision processes with delays
+  and asynchronous cost collection. IEEE Transactions on Automatic Control
+  \textbf{48}(4),  568--574 (2003)
+
+\bibitem{kinova2022gen3}
+{Kinova Inc.}: {Kinova Gen3} ultra lightweight robot: User guide,
+  {EN-UG-014-r7} (2022),
+  \url{https://www.kinovarobotics.com/uploads/User-Guide-Gen3-R07.pdf}
+
+\bibitem{malmir2026diarel}
+Malmir, M., Josifovski, J., Klarmann, N., Knoll, A.: {DiAReL}: Reinforcement
+  learning with disturbance awareness for robust {Sim2Real} policy transfer in
+  robot control. IEEE Transactions on Control Systems Technology
+  \textbf{34}(2),  1037--1043 (2026)
+
+\bibitem{mascor_webots_spot}
+{MASCOR Institute, FH Aachen}: webots\_ros2\_spot, branch kinova\_gen3,
+  \url{https://github.com/MASKOR/webots_ros2_spot}
+
+\bibitem{raffin2021sb3}
+Raffin, A., Hill, A., Gleave, A., Kanervisto, A., Ernestus, M., Dormann, N.:
+  {Stable-Baselines3}: Reliable reinforcement learning implementations. Journal
+  of Machine Learning Research  \textbf{22}(268), ~1--8 (2021)
+
+\bibitem{robocuprescue}
+{RoboCup Rescue Robot League}: {RoboCupRescue} rules, version {2026D} (2026),
+  \url{https://rrl.robocup.org/wp-content/uploads/2026/06/RoboCupRescue-Rules-2026D.pdf}
+
+\bibitem{schulman2017ppo}
+Schulman, J., Wolski, F., Dhariwal, P., Radford, A., Klimov, O.: Proximal
+  policy optimization algorithms. arXiv preprint arXiv:1707.06347  (2017)
+
+\bibitem{todorov2012mujoco}
+Todorov, E., Erez, T., Tassa, Y.: {MuJoCo}: A physics engine for model-based
+  control. In: IEEE/RSJ International Conference on Intelligent Robots and
+  Systems (IROS). pp. 5026--5033 (2012)
+
+\bibitem{zhu2020robosuite}
+Zhu, Y., Wong, J., Mandlekar, A., Mart{\'i}n-Mart{\'i}n, R., Joshi, A., Lin,
+  K., Maddukuri, A., Nasiriany, S., Zhu, Y.: robosuite: A modular simulation
+  framework and benchmark for robot learning. arXiv preprint arXiv:2009.12293
+  (2020)
+
+\end{thebibliography}

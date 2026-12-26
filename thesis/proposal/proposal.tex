@@ -1,0 +1,250 @@
+\documentclass[runningheads]{llncs}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\begin{document}
+
+\title{Sim-to-Real Transfer of a Reinforcement-Learning Policy for
+Emergency-Stop Button Pressing with a Kinova Gen3 Arm on a Spot Robot}
+\titlerunning{Sim-to-Real RL Button Pressing on Spot}
+\subtitle{Bachelor Thesis Proposal}
+
+\author{Michal Dubiel}
+\authorrunning{M. Dubiel}
+\institute{FH Aachen -- University of Applied Sciences,
+Faculty of Electrical Engineering and Information Technology (FB~5)\\
+\email{michal.dubiel@alumni.fh-aachen.de}\\[2pt]
+Supervisor: Prof.\ Dr.\ Alexander Ferrein (MASCOR Institute)}
+
+\maketitle
+
+\begin{abstract}
+In the preceding practical project, a reinforcement-learning (RL) policy
+was trained in a robosuite/MuJoCo simulation to press the five latching
+emergency-stop buttons of the RoboCup Rescue ``omniboard'' with a Kinova
+Gen3 arm mounted on a Boston Dynamics Spot, and was deployed on the lab
+robot through a ROS~2 bridge. The policy presses buttons on the real
+robot, but not yet reliably. The proposed thesis turns this engineering
+result into a scientific one: it places the approach in the sim-to-real
+literature, compares it with classical visual servoing and vision-language models, completes a
+systematic evaluation in simulation and on the robot, and analyses which
+factors cause the remaining gap between the two.
+\keywords{Reinforcement learning \and Sim-to-real transfer \and Mobile manipulation \and PPO \and Kinova Gen3 \and Spot \and RoboCup Rescue}
+\end{abstract}
+
+% ---------------------------------------------------------------------------
+\section{Motivation}
+\label{sec:intro}
+
+Rescue robots carry manipulators so that they can operate devices built
+for people. The RoboCup Rescue Robot League tests this with standardised
+dexterity tasks, one of which is pushing emergency-stop buttons on an
+omnidirectional apparatus~\cite{robocuprescue}. This apparatus, here
+called the \emph{omniboard}, is a cross-shaped panel with five latching emergency-stop (E-stop) buttons on
+its front face and four 45-degree bevels, mounted on a wall and rolled by
+45 degrees. In this work the robot presses the buttons in an order given
+by the operator.
+
+A scripted solution needs hand-tuned approach motions for every button,
+body posture of Spot and board placement. A policy learned in simulation
+avoids this, but it exploits properties of the simulator that the robot
+does not have: unlimited accelerations, zero loop delay, a compliant
+controller, a fixed base and perfect knowledge of the board. The transfer
+is therefore the central problem, and it is the subject of the thesis.
+
+% ---------------------------------------------------------------------------
+\section{Preliminary Work (Practical Project)}
+\label{sec:prelim}
+
+The practical project produced the following components, which the thesis
+builds on.
+
+\textbf{Simulation.} A robosuite~1.5.1 / MuJoCo~3.3.7
+environment~\cite{zhu2020robosuite,todorov2012mujoco} with the 6-DOF Gen3,
+a Robotiq 2F-85 gripper, Spot's body as collision geometry and the
+omniboard with latching buttons. Geometry comes from the MASCOR Webots
+model~\cite{mascor_webots_spot} and touch measurements on the real board;
+joint velocity and acceleration limits and Cartesian twist caps come from
+the Gen3 user guide~\cite{kinova2022gen3} and are enforced with the
+firmware's proportional scaling; the loop dead time (0--2 control steps),
+the Spot posture (arm base 0.20--0.65~m), the board pose and the
+perception error are randomised per episode. The observation
+contains only quantities available on the robot.
+
+\textbf{Training.} PPO~\cite{schulman2017ppo} (Stable-Baselines3~\cite{raffin2021sb3})
+with a potential-based shaped reward, trained as a
+sequence of fine-tuning stages that change one factor at a time, each
+with a success criterion fixed before the run.
+
+\textbf{Deployment.} A ROS~2 bridge reconstructs the training observation
+from the measured joint state, estimates the board pose from the wrist
+camera (red button caps, known layout), converts each action into a tool
+twist by simulating one control period of the training controller from
+the measured state, and keeps safety functions (watchdog, force limit,
+virtual wall) and the button order outside the policy.
+
+\textbf{Results so far.}
+\begin{itemize}
+\item Simulation, policy P85G under the bridge's constraints (force stop
+at 80~N, board sliding under contact; $n=100$, horizon 2000 steps, no dead
+time): 76/79/64 successful episodes at arm base heights 0.20/0.40/0.62~m.
+Returning to the start pose and re-measuring the board before each button
+raises success at 0.20~m from 77 to 94 of 100 (force limit 50~N).
+\item Robot (lying Spot, about 8~Hz, P85G): 7 of 11 requested buttons
+latched in four runs; one run pressed 3 of 3 buttons in 27~s; the centre
+button was latched in every run with camera tracking. No complete
+five-button run yet.
+\item Observed gap sources: the lying Spot slides at contact forces of
+about 40~N, close to the latching force; the lab driver tracks velocity
+stiffly while the training controller yields to contact; the gripper
+occludes the caps at close range; the upper corner buttons are missed by
+2--3~cm.
+\item Six attempts to correct behaviour with additional reward penalties
+failed, while structural changes (geometry, horizon, limit semantics,
+stand-off distance, a cap on the policy's standard deviation) succeeded.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Research Questions}
+\label{sec:rq}
+
+\begin{description}
+\item[RQ1 -- Simulation fidelity.] Which properties of the real system
+must be modelled for a PPO policy to keep its success under the robot's
+execution constraints, and is it more effective to impose them as
+training constraints or as reward penalties?
+
+\item[RQ2 -- Deployment.] How can a policy trained with an
+operational-space controller be executed on an arm
+that accepts Cartesian twists, so that observation and realised motion
+match those of training?
+
+\item[RQ3 -- Sim-to-real gap.] Which success rate does the policy reach on
+the Spot-mounted arm, which factors explain the difference to simulation,
+and how does the learned solution compare with visual servoing and
+vision-language models (Sect.~\ref{sec:alt})?
+\end{description}
+
+% ---------------------------------------------------------------------------
+\section{Related Work and Alternative Approaches}
+\label{sec:alt}
+
+\textbf{Sim-to-real transfer.} Da et al.~\cite{da2025survey} survey
+sim-to-real methods for RL. The choice of action space affects both
+learning and transfer~\cite{aljalbout2024action}. Clipping actions
+outside the policy hides the limit from the policy
+gradient~\cite{fujita2018clipped}, which matters here because the robot
+limits velocity and acceleration. Loop dead time makes the problem a
+delayed Markov decision process~\cite{katsikopoulos2003delays}, which can
+be addressed by adding recent actions to the
+state~\cite{malmir2026diarel}; this work instead randomises the dead time
+during training.
+
+\textbf{Alternative 1: classical visual servoing.} The arm is guided by a
+control law that reduces the error between the observed and the desired
+pose of the button. The lab already has such a pipeline for E-stops. It
+needs no training and its behaviour is easy to explain, but the approach,
+the contact phase and the avoidance of Spot's body have to be designed by
+hand. It is the natural reference for the learned policy, which receives
+the same kind of input (an estimated board pose) but learns the motion.
+
+\textbf{Alternative 2: vision-language models (VLMs).} A VLM could find
+the requested button from a camera image and a spoken or written
+instruction, without a known board layout. Vision-language-action models
+go further and output robot motions directly. Both are more general than
+a policy trained for one board, but they need far more computation, and
+fine-tuning for a specific arm requires demonstrations on that arm. A VLM
+that only selects the target could also be combined with the policy of
+this thesis, since the target is an input of the policy.
+
+The thesis compares the three approaches by required prior knowledge,
+engineering and training effort, handling of contact, and expected
+robustness to a moving base. The comparison with VLMs is based on the
+literature.
+
+% ---------------------------------------------------------------------------
+\section{Method of the Thesis}
+\label{sec:method}
+
+\textbf{Evaluation in simulation.} All models are compared on paired
+episodes (identical seeds, board poses, button orders and noise), $n=100$
+per condition, with Wilson confidence intervals and paired tests on
+discordant episodes. Every success rate is reported with its horizon and
+environment version, since models load without error after scene changes.
+
+\textbf{Evaluation on the robot.} A series of runs with a success
+criterion written down before the series. Per button: latch (confirmed by
+the operator, since the board is not wired), time, peak contact force,
+board displacement. Conditions recorded per run: model, control rate,
+Spot posture, camera tracking on or off.
+These runs are still to be carried out and are part of the thesis.
+
+\textbf{Gap analysis.} The robot runs are replayed in simulation from the
+recorded start states and board poses; differences are attributed to
+individual factors (base sliding, controller stiffness, perception error,
+dead time) by switching them on one at a time in simulation.
+
+% ---------------------------------------------------------------------------
+\section{Scope}
+\label{sec:scope}
+
+Out of scope: Spot's locomotion and positioning in front of the board
+(done by the operator), training or deploying vision-language models, wiring the board for automatic press detection, other RoboCup
+apparatus, and new policy training beyond fixing defects found during the
+evaluation.
+
+% ---------------------------------------------------------------------------
+\section{Work Plan}
+\label{sec:plan}
+
+The thesis has a processing time of nine weeks after registration.
+
+\begin{table}
+\centering
+\caption{Work plan.}
+\label{tab:plan}
+\small
+\begin{tabular}{@{}L{2.4cm}L{9.1cm}@{}}
+\toprule
+Week & Work package \\
+\midrule
+before registration & proposal talk, agree scope; freeze the policy \\
+1--2 & literature review; fundamentals and related-work chapters \\
+2--4 & robot evaluation series; comparison with the alternatives \\
+4--6 & gap analysis; results chapters \\
+6--7 & complete draft to the supervisor \\
+8--9 & revision, submission \\
+after submission & colloquium (within eight weeks) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{Preliminary Outline}
+\label{sec:outline}
+
+\begin{enumerate}
+\item Introduction
+\item Fundamentals: RL and PPO, operational-space control, sim-to-real transfer
+\item Related work and alternative approaches
+\item Task and system: omniboard, Spot, Gen3, lab software stack
+\item Simulation environment and its fidelity
+\item Training and evaluation methodology
+\item Deployment bridge
+\item Results in simulation and on the robot; comparison with alternatives
+\item Discussion: sim-to-real gap, negative results
+\item Conclusion and future work
+\end{enumerate}
+
+\bibliographystyle{splncs04}
+\bibliography{references}
+
+\end{document}

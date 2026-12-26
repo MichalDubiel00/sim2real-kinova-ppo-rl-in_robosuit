@@ -1,0 +1,30 @@
+[gui] start at verified saved action rl_start_flip_20 (within 1 deg)
+[gui] single pose rl_start_flip_20, five caps required
+[timing] <MagicMock name='Timeline.start().path' id='140217908760000'>
+[gui] loop: MEASURE -> BRIDGE
+[gui] bridge exited (0)
+[gui] loop: btn0 RETRY; latched [], left [0, 1, 2, 3, 4]
+[gui] loop: rl_start_flip_20 -> MEASURE -> BRIDGE
+[gui] bridge exited (0)
+[gui] loop ABORTED (latched [])
+[gui] auto ABORTED: single-pose dry run finished, no return command
+[gui] start at verified saved action rl_start_flip_40 (within 1 deg)
+[gui] single pose rl_start_flip_40, five caps required
+[timing] <MagicMock name='Timeline.start().path' id='140217908760000'>
+[gui] loop: MEASURE -> BRIDGE
+[gui] bridge exited (0)
+[gui] loop: btn0 RETRY; latched [], left [0, 1, 2, 3, 4]
+[gui] loop: rl_start_flip_40 -> MEASURE -> BRIDGE
+[gui] bridge exited (0)
+[gui] loop ABORTED (latched [])
+[gui] auto ABORTED: single-pose dry run finished, no return command
+[gui] start at verified saved action rl_start_flip_62 (within 1 deg)
+[gui] single pose rl_start_flip_62, five caps required
+[timing] <MagicMock name='Timeline.start().path' id='140217908760000'>
+[gui] loop: MEASURE -> BRIDGE
+[gui] bridge exited (0)
+[gui] loop: btn0 RETRY; latched [], left [0, 1, 2, 3, 4]
+[gui] loop: rl_start_flip_62 -> MEASURE -> BRIDGE
+[gui] bridge exited (0)
+[gui] loop ABORTED (latched [])
+[gui] auto ABORTED: single-pose dry run finished, no return command

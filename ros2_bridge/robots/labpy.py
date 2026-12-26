@@ -38,7 +38,15 @@ POSES_DEG = {
     "Home": [0.0, 15.0, 230.0, 0.0, 55.0, 90.0],
     "rl_via": [0.0, 15.0, 231.6, 179.9, 244.3, 180.0],
     "rl_start": [0.0, 84.2, 231.6, 179.9, 244.3, 180.0],
+    # 60 % of the joint-space line rl_start -> rl_look; P85G from here 35/50 (rl_start 77/100), docs 6.104.
+    # Reached from rl_look only (LOOP_LEGS); to be saved as an action in the arm.
+    "rl_s": [0.0, 14.5, 222.7, 72.0, 320.6, 126.0],
+    # rl_look with the wrist flipped (j4+180, -j5, j6+180): nominally same view, upper caps cropped in lab on 22.12 (docs 6.108).
+    # To be saved as an action in the arm; reached from rl_look only (wrist turns, LOOP_LEGS).
+    "rl_look_flip": [0.0, 328.1, 216.7, 180.0, 348.5, 270.0],
 }
+LOOP_LEGS = {("rl_look", "rl_s"), ("rl_s", "rl_look"), ("rl_look", "rl_look_flip"), ("rl_look_flip", "rl_look"),
+             ("nuc", "Home"), ("Home", "nuc")}   # nuc <-> Home: as clear as nuc <-> rl_look in the model
 ROUTE = ["nuc", "rl_look", "Home", "rl_via", "rl_start"]
 
 PROFILE_LAB = dict(twist="/twist_controller/commands", goto="/goto_position",

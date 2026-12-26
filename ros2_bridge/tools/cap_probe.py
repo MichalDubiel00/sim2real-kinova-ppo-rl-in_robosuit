@@ -25,6 +25,7 @@ import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, ".."), os.path.join(HERE, "..", "core")]
+from core.flip_start import PROFILES, at_pose
 import core.cap_board as CB  # noqa: E402
 import core.lab_calib as LC  # noqa: E402
 from core.cap_board import img_to_bgr, depth_to_np  # noqa: E402
@@ -52,9 +53,13 @@ def parse_pose(s):
 
 
 class Measure:
-    def __init__(self, args):
-        self.core = ObsCore(SCENES[args.scene])
-        p, R = parse_pose(args.prior)
+    def __init__(self, args, core=None):
+        self.core = core if core is not None else ObsCore(SCENES[args.scene])
+        self.profile = at_pose(args.flip_profile) if getattr(args, "flip_profile", None) else None
+        if self.profile:
+            p, R = self.core.posture_board_pose(self.profile.height)
+        else:
+            p, R = parse_pose(args.prior)
         if CB.rot_err_deg(R, np.eye(3)) > CB.MAX_TILT_DEG:
             print("[caps] prior turned by more than 30 deg: its rotation is ignored")
             R = np.eye(3)
@@ -66,6 +71,8 @@ class Measure:
 
     def frame(self, bgr, info, q, depth=None):
         """One synchronised frame; returns the result dict."""
+        if self.profile and not self.profile.matches(q):
+            return dict(fail=f"arm outside {self.profile.name}")
         K = np.array(info.k, dtype=np.float64).reshape(3, 3)
         D = np.array(info.d, dtype=np.float64) if len(info.d) else np.zeros(5)
         if self.q_prev is not None and np.max(np.abs(q - self.q_prev)) > np.radians(0.2):
@@ -75,7 +82,10 @@ class Measure:
         T_bc = CB.compose(self.core.flange_pose_R(q + LC.JOINT_OFFSET), LC.flange_cam())
         res = CB.board_from_image(bgr, K, D, T_bc, self.points, self.prior,
                                   gate_px=self.args.gate, max_err_px=self.args.max_err,
-                                  upright_deg=LC.UPRIGHT_DEG)
+                                  min_caps=5 if self.profile else 4, upright_deg=LC.UPRIGHT_DEG)
+        if self.profile and "fail" not in res and (len(res["caps"]) != 5 or
+                                                   max(res["err_px"]) > self.args.max_err):
+            res = dict(res, fail="five reliable cap matches required")
         if "fail" not in res:
             far = LC.too_far(self.core, T_bc, res["T_base_board"])
             res = dict(res, fail=far) if far else res
@@ -113,10 +123,16 @@ class Measure:
             d = np.array([[c.get(i, np.nan) for i in range(5)] for c in self.dchk])
             print(f"[caps] depth minus PnP per cap [mm]: {np.round(1000 * np.nanmedian(d, 0), 0)}")
         with open(SCENES[self.args.scene]["cfg"]) as f:
-            ok, text = self.core.placement(yaml.safe_load(f), p, R)
+            cfg = yaml.safe_load(f)
+        if self.profile:
+            # A measurement plausible at another Spot height is not sufficient here.
+            cfg["base_z_range"] = [self.profile.height] * 2
+        ok, text = self.core.placement(cfg, p, R)
         print(f"[range] {'OK' if ok else 'MOVE'}: {text}")
         print(f"--board {p[0]:.3f},{p[1]:.3f},{p[2]:.3f}            # position only (R = I)")
-        print(f"--board {p[0]:.3f},{p[1]:.3f},{p[2]:.3f},{rv[0]:.4f},{rv[1]:.4f},{rv[2]:.4f}")
+        self.board_arg = f"{p[0]:.3f},{p[1]:.3f},{p[2]:.3f},{rv[0]:.4f},{rv[1]:.4f},{rv[2]:.4f}"
+        self.in_range = ok
+        print(f"--board {self.board_arg}")
         return p, R
 
     def save(self, path):
@@ -199,10 +215,15 @@ def run_live(args, meas):
             print(f"[caps] rejected frames: {fails}")
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        try:
+            rclpy.shutdown()
+        except RuntimeError as e:      # zenoh: "Failed to close the session" (lab 11.12)
+            print(f"[ros] shutdown: {e}")
+            if getattr(args, "persistent", False):
+                raise
 
 
-def main():
+def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--prior", required=True, help="approximate board pose x,y,z[,rx,ry,rz] (tape measure)")
     ap.add_argument("--scene", default="p85b", choices=sorted(SCENES))
@@ -217,9 +238,26 @@ def main():
     ap.add_argument("--max-err", type=float, default=8.0, help="max reprojection error [px]")
     ap.add_argument("--save", default=None, help="annotated last frame (+ _mask)")
     ap.add_argument("--verbose", action="store_true")
-    args = ap.parse_args()
-    meas = Measure(args)
+    ap.add_argument("--flip-profile", choices=[p.name for p in PROFILES])
+    args = ap.parse_args(argv)
+    if args.flip_profile and args.scene != "p85gl":
+        ap.error("--flip-profile requires p85gl")
+    return args
+
+
+def main(args=None, session=None):
+    if args is None:
+        args = parse_args()
+    args.persistent = session is not None
+    meas = Measure(args, session.core if session else None)
+    if session:
+        meas.points = session.latched_points(meas.points)
     (run_bag if args.bag else run_live)(args, meas)
+    if (meas.profile or session) and len(meas.poses) < args.frames:
+        print(f"[caps] FAILED: only {len(meas.poses)}/{args.frames} accepted frames")
+        if args.save:
+            meas.save(args.save)
+        return 1
     ok = meas.report()
     if args.save:
         meas.save(args.save)
@@ -227,6 +265,10 @@ def main():
         last = meas.last[1].get("fail") if meas.last else "no frame"
         print(f"[caps] FAILED: {last}")
         return 1
+    if session:
+        if not meas.in_range or not all(np.isfinite(v).all() for v in ok):
+            return 1
+        session.board = meas.board_arg
     return 0
 
 

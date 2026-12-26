@@ -1,0 +1,183 @@
+acc_demand_cost: 0.0
+acc_margin_bonus: 0.0
+action_delay_steps:
+- 0
+- 1
+action_ema: 0.5
+action_rate_cost: 0.3
+activation_depth: 0.0059
+algorithm: PPO
+approach_brake_time: 0.3
+approach_speed_cost: 0.0
+base_x_noise: 0.02
+base_x_offset: -0.43
+base_z_noise: 0.03
+base_z_range:
+- 0.18
+- 0.65
+batch_size: 64
+board_pos_noise: 0.06
+board_rot_noise:
+- 10.0
+- 5.0
+- 5.0
+board_slip:
+  delay:
+  - 2
+  - 4
+  force:
+  - 35.0
+  - 65.0
+  max: 0.04
+  step:
+  - 0.005
+  - 0.015
+button_estop_profile:
+  f_after: 5.0
+  f_peak: 20.0
+  f_start: 10.0
+  latch: true
+  snap_width: 0.0003
+  x_peak: 0.004
+  x_stroke: 0.006
+button_xml: button_lab.xml
+checkpoint_freq: 100000
+clip_range: 0.2
+clip_range_vf: null
+collision_cost: 5.0
+contact_speed_cost: 0.0
+control_freq: 8.064516129032258
+dense_align_coef: 0.05
+depress_clip_buffer: 0.001
+depress_shaping_k: 400.0
+eef_twist_limits:
+- 0.2
+- 0.349
+ent_coef: 0.005
+eval_freq: 200000
+experiment:
+  contact:
+    alignment: 1.0
+    centre: 2.0
+    finger_share: 4.0
+    lateral_per_cm: 0.2
+    support_per_step: 0.1
+  disturbances:
+    max_bias_m: 0.035
+    max_return_shift_m: 0.04
+    probability: 0.25
+  height_jitter_m: 0.005
+  original_probability: 0.2
+  penalize_stagnation: true
+  sample_starts: true
+  stagnation:
+    excursion_cost: 0.3
+    excursion_m: 0.045
+    grace_steps: 40
+    idle_per_step: 0.01
+    progress_m: 0.005
+finger_misuse_cost: 0.0
+finger_press_gate: true
+force_gripper_closed: true
+force_guard:
+  delay: 0.1
+  hi: 50.0
+  lo: 28.5
+  stop: 80.0
+force_trip_cost: 25.0
+gae_lambda: 0.95
+gamma: 0.99
+gripper: Robotiq85Gripper
+gripper_obs_const:
+- - 0.4681
+  - -0.1309
+  - 0.0411
+  - 0.532
+  - 0.1498
+  - 0.248
+- - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+  - 0.0
+horizon: 2000
+init_qpos:
+- 0.0
+- -0.5568
+- -2.5011
+- 3.14159265
+- -0.2007
+- 4.71238898
+joint_acc_limit_mode: scale
+joint_acc_limits:
+- 5.2
+- 5.2
+- 5.2
+- 10.0
+- 10.0
+- 10.0
+joint_acc_limits_noise:
+- 0.6
+- 1.4
+joint_range_margin_deg: 1.5
+joint_vel_limit_mode: scale
+joint_vel_limits:
+- 0.873
+- 0.873
+- 0.873
+- 0.873
+- 0.873
+- 0.873
+lab_cam_box:
+- 0.06
+- 0.115
+- -0.1
+- 0.1
+- -0.03
+- 0.06
+learning_rate: 1.0e-05
+log_dir: /home/michal/flip_abcd.wE4Xer/logs/flip_abcd/train/D
+log_std_max: 0.0
+loop_reset:
+  btn_steps: 400
+  shift:
+  - 0.0
+  - 0.015
+  shift_max: 0.05
+max_grad_norm: 0.5
+n_envs: 8
+n_epochs: 10
+n_eval_envs: 2
+n_eval_episodes: 20
+n_steps: 2048
+obs_base_relative: true
+obs_vel_scale: 2.48
+parent: /home/michal/flip_abcd.wE4Xer/logs/flip_abcd/train/C/ppo_board_final.zip
+percep_axis_noise: 0.05
+percep_pos_bias: 0.025
+percep_pos_noise: 0.005
+policy: MlpPolicy
+policy_kwargs:
+  activation_fn: tanh
+  net_arch:
+  - 256
+  - 256
+random_order: true
+robot: Kinova3_6DOF
+slow_zone:
+  radius: 0.05
+  v: 0.1
+spot_body: true
+spot_collision_cost: 5.0
+spot_front_cam: true
+standoff_keep_reach: true
+target_kl: 0.03
+target_step: 236664896
+target_wall:
+  margin: 0.02
+  pressed_radius: 0.04
+  t_brake: 0.25
+tensorboard_log: /home/michal/flip_abcd.wE4Xer/logs/flip_abcd/train/D/tb
+total_timesteps: 16000000
+vf_coef: 0.5

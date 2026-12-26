@@ -1,10 +1,14 @@
 #!/bin/bash
 # Local run of arm_p85f (docs 6.96).  bash training/run_p85f.sh start | status | stop
-# start also RESUMES from the newest checkpoint. Optional: NENV=16 (power of two), PY=/path/to/python
+# start also RESUMES from the newest checkpoint. Optional: ARM=arm_p85f2 (docs 6.102), NENV=16 (power of two), PY=/path/to/python
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ARM=arm_p85f; LOG="${LOG:-logs/board_6dof/$ARM}"; OUT="$LOG/stdout.log"; PIDF="$LOG/train.pid"
-START=166623552; TARGET="${TARGET:-172623552}"
+ARM="${ARM:-arm_p85f}"; LOG="${LOG:-logs/board_6dof/$ARM}"; OUT="$LOG/stdout.log"; PIDF="$LOG/train.pid"
+case "$ARM" in
+arm_p85f2) START=170623552; DEF=176623552; INIT=logs/board_6dof/arm_p85f/checkpoints/ppo_board_170623552_steps.zip;;
+*) START=166623552; DEF=172623552; INIT=models/arm_p85b.zip;;
+esac
+TARGET="${TARGET:-$DEF}"
 PY="${PY:-$HOME/miniconda3/envs/robosuite/bin/python}"; [ -x "$PY" ] || PY="$(command -v python || command -v python3)"
 running() { [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null; }
 
@@ -21,7 +25,7 @@ import robosuite, mujoco, stable_baselines3, torch" 2>/dev/null || { echo "missi
   sed -e "s/^n_envs: .*/n_envs: $N/" -e "s/^n_steps: .*/n_steps: $((16384 / N))/" -e "s#^log_dir: .*#log_dir: $LOG#" \
       training/configs/$ARM.yaml > "$LOG/run.yaml"
   LAST=$(ls "$LOG"/checkpoints/ppo_board_*_steps.zip 2>/dev/null | sed 's/.*board_\([0-9]*\)_steps.zip/\1 &/' | sort -n | tail -1 || true)
-  if [ -n "$LAST" ]; then CUR=${LAST%% *}; CKPT=${LAST#* }; else CUR=$START; CKPT=models/arm_p85b.zip; fi
+  if [ -n "$LAST" ]; then CUR=${LAST%% *}; CKPT=${LAST#* }; else CUR=$START; CKPT=$INIT; fi
   LEFT=$((TARGET - CUR)); [ "$LEFT" -gt 0 ] || { echo "target $TARGET reached (step $CUR)"; exit 0; }
   echo "$CORES cores, $MEM GB free: $N envs x $((16384 / N)); from $CKPT (step $CUR), $LEFT steps left"
   OMP_NUM_THREADS=1 setsid nohup "$PY" training/train_board.py --config "$LOG/run.yaml" --resume "$CKPT" --timesteps "$LEFT" >> "$OUT" 2>&1 < /dev/null &

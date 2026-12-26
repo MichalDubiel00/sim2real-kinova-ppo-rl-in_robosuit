@@ -1,0 +1,24 @@
+P85GL    flip  base 0.20 seed 10000  SUCCESS    steps  537  peak    64 N  spot False
+P85G     flip  base 0.20 seed 10000  SUCCESS    steps  484  peak    49 N  spot False
+P85GL    flip  base 0.20 seed 10001  SUCCESS    steps  235  peak    48 N  spot False
+P85G     flip  base 0.20 seed 10001  SUCCESS    steps  437  peak    39 N  spot False
+P85GL    flip  base 0.20 seed 10002  SUCCESS    steps  312  peak    32 N  spot False
+P85G     flip  base 0.20 seed 10002  SUCCESS    steps  218  peak    34 N  spot False
+P85GL    flip  base 0.20 seed 10003  SUCCESS    steps  191  peak    37 N  spot False
+P85G     flip  base 0.20 seed 10003  SUCCESS    steps  390  peak    58 N  spot False
+P85GL    flip  base 0.40 seed 10000  SUCCESS    steps  223  peak    74 N  spot False
+P85G     flip  base 0.40 seed 10000  FORCE STOP steps   86  peak    89 N  spot False
+P85GL    flip  base 0.40 seed 10001  SUCCESS    steps  202  peak    55 N  spot False
+P85G     flip  base 0.40 seed 10001  SUCCESS    steps  232  peak    50 N  spot False
+P85GL    flip  base 0.40 seed 10002  SUCCESS    steps  634  peak    37 N  spot False
+P85G     flip  base 0.40 seed 10002  SUCCESS    steps  684  peak    30 N  spot False
+P85GL    flip  base 0.40 seed 10003  SUCCESS    steps  310  peak    30 N  spot False
+P85G     flip  base 0.40 seed 10003  FORCE STOP steps  588  peak    92 N  spot False
+P85GL    flip  base 0.62 seed 10000  FORCE STOP steps  159  peak   258 N  spot False
+P85G     flip  base 0.62 seed 10000  FORCE STOP steps   48  peak    81 N  spot False
+P85GL    flip  base 0.62 seed 10001  FORCE STOP steps  247  peak   100 N  spot False
+P85G     flip  base 0.62 seed 10001  SUCCESS    steps  973  peak    60 N  spot False
+P85GL    flip  base 0.62 seed 10002  SUCCESS    steps  272  peak    44 N  spot False
+P85G     flip  base 0.62 seed 10002  SUCCESS    steps  340  peak    37 N  spot False
+P85GL    flip  base 0.62 seed 10003  SUCCESS    steps  234  peak    31 N  spot False
+P85G     flip  base 0.62 seed 10003  FORCE STOP steps  180  peak    81 N  spot False
