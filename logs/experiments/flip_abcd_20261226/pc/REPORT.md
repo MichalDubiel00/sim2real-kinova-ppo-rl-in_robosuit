@@ -594,3 +594,19 @@ Ziarna odłożone 14000–14099, 600 epizodów, horyzont 2000, base → C. Warto
 - Ryzyka: przerwania 80 N to główny typ porażki. Nacisk nadal ok. 20 mm od osi i pod kątem ok. 43°, bez zmiany mimo kosztów z etapu B. Podparcie o obudowę w ok. 25% prób.
 - Anomalia: C, 62 cm, start oryginalny, ziarno 13083, B2 zaliczone przy zerowym zmierzonym impulsie. Przyczyna niewyjaśniona.
 - Awarie w trakcie biegu: brak.
+
+## 2026-12-26 Uzupełnienie: odporność D (analiza po fakcie, po wyborze C)
+
+Horyzont 2000, C → D, te same ziarna, dwustronny dokładny test McNemara. Skrypty i dane rozdzielonych zakłóceń: `logs/flip_abcd/extra_D/`.
+
+| Warunki | Epizody | Sukces 5/5 | force_trip | Spot |
+|---|---|---|---|---|
+| normal, ziarna 13000 i 14000 | 1200 | 1049 → 1047 (p=0,95) | 157 → 157 | 4 → 4 |
+| stress, ziarna 13000 i 14000 | 1200 | 1000 → 1033 (p=0,057) | 205 → 168 (p=0,033) | 9 → 2 (p=0,065) |
+| tylko błąd percepcji 35 mm, d=0, ziarna 14000 | 600 | 494 → 504 (p=0,44) | 106 → 101 (p=0,73) | 3 → 6 (p=0,51) |
+| tylko przesunięcie 40 mm, d=0, ziarna 14000 | 600 | 528 → 528 (p=1,00) | 76 → 74 (p=0,93) | 3 → 1 (p=0,63) |
+
+- Samo przesunięcie z ponownym pomiarem nie obniża wyniku: C 514 → 528, D 528 → 528 względem normal.
+- Sam błąd percepcji obniża wynik: C 514 → 494 (p=0,13), D 528 → 504 (p=0,043).
+- W treningu D sukces na epizodach zakłóconych nie rósł (kolejne piąte części: 86, 86, 83, 86, 85%; n=18 697).
+- Wniosek: mały, graniczny zysk D w warunkach łączonych (z opóźnieniem 1). Brak wykazanej poprawy odporności na sam błąd percepcji. Samego opóźnienia nie zmierzono.
