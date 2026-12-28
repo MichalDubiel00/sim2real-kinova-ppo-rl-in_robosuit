@@ -1,0 +1,4 @@
+lock 0.8: 30 episodes, 1181 steps, caps latched 26/150
+  left tip x    3.9 sd  0.0 | z   -0.7 sd  0.0 mm (range x 3.9..3.9)
+  right tip x   -3.9 sd  0.0 | z   -0.7 sd  0.0 mm (range x -3.9..-3.9)
+  cap contacts 77: radius median 20.3 mm, <=10 mm 0%; aim median 31.4 mm
