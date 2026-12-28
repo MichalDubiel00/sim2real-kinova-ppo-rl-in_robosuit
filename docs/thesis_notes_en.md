@@ -651,6 +651,81 @@ easier than the hardware; the reason is not known.
 
 - Live ROS test (9.12, isolated domain, `ros2 bag play` of the 4.12 bag, bridge `--no-send --track`): image lag 0.00-0.07 s, values as offline. Fixed: ~300 Hz joint states starved the camera callback in the main executor (frames up to 18 s late), so the camera has its own node and thread; image and joint times from header stamps; tracking uses `/kinova_color/compressed` (raw is ~13 MB/s over the lab Wi-Fi); frames older than 1 s skipped.
 
+### 8.20 Lab 9.12: P85G on the arm, tracking gate cap (PL 6.103)
+
+- Result (P85G, h=2400, ~8 Hz, lying Spot, `--track`, board measured from `rl_look`): 7/11 targets in 4 runs; run 3 = 3/3 in 27 s; btn0 latched in every run.
+- Failures: contact above ~40 N slides the lying Spot (2-5 cm per run); at close range the gripper hides the caps (0-1 visible); corner caps approached at 45-70 deg.
+- Run 4 tracking error: after 7 s without a cap the search gate grew past 400 px and the single visible cap was matched to its neighbour; the board estimate jumped 35 mm. Gate capped at 200 px (replayed on 4 bags: removes the jump, keeps both confirmed slides; 120 px delays one slide by 2.7 s).
+- Force limit 70 -> 50 N (slows from 28.5 N, no inward motion at 50 N, run ends at 80 N).
+
+### 8.21 Start pose, measure-between-buttons loop, P85H curriculum (PL 6.104)
+
+- 50 N in sim (P85G, n=100, h=2000, P85G env, base 0.20): 77/100 vs 76/100 at 70 N; criterion (drop <= 5 points) met.
+- Zero-shot from `rl_look`: 1/100 (93 force stops, Spot contact 46). Intermediate poses on the joint-space line `rl_start` -> `rl_look`: success falls from 77 (alpha 0) to 4/50 (alpha 0.9).
+- Loop evaluation (`training/eval_loop.py`: after each latch back to the start pose at rest, filters reset, fresh perception error; n=100, same seeds): continuous from `rl_start` 77, loop from `rl_start` **94** (median peak force 51 -> 25 N, force stops 21 -> 6); loop from alpha 0.6 49 (pre-registered >= 72 not met). Most continuous-run failures start from the state left by the previous button.
+- GUI Loop mode: per button `rl_look` -> Measure -> `rl_start` -> bridge with one target -> back.
+- P85H (start-pose curriculum `rl_start` -> `rl_look`, from P85G 178.62M, PC): alpha_max reached 0.9 within ~1M steps and oscillated 0.9 <-> 1.0; eval from `rl_look` 0-5 %. Interrupted at 188.42M by a WSL crash. From `rl_start`: loop 86/100, continuous 70/100, worse than P85G. The last step is a 90 deg roll of the gripper about its axis.
+
+### 8.22 Lab 11.12: loop on hardware, upper corners, role of tracking (PL 6.105)
+
+- Setup: P85G, h=2400, ~8 Hz, lying Spot, GUI loop mode, force limit 50 N (runs p1-p7) and 40 N (p8-p14).
+- Per button: btn0 4/4 with tracking (~4.2 s each) but 1/4 without; btn1 1/3 with tracking, 0/1 without; btn2 0/2; btn3 1/1 (29 s); btn4 1/1 (11 s). No 5/5 run; the pre-registered 3 x 5 series was not completed (code faults, board shifts).
+- The board moved 4-6 cm at every corner press (Measure before each button: y +0.004 -> -0.041 -> -0.001 -> +0.060 m, last with 9.3 deg tilt). The loop still pressed the lower corners because it re-measures before each button.
+- Upper corners: the first approach misses the cap by 2-3 cm (btn1, board frame: [-17, 31, -21], [-19, 19, -31], [-22, -30, 8] mm); retries go under the cap and pry it and the board. Cause unknown.
+- Touch test (gripper tip jogged onto the cap centre; FK minus measured cap): btn0 11 mm lateral, btn1 23 mm; with the measured board yaw (5.5-6.4 deg all day) zeroed, 8 and 8 mm. Zeroing yaw on hardware (p13) missed btn0, and p14 with the measured yaw missed too, so the test does not decide.
+- Tracking at btn0: in every approach the tracker shifts the board by about [6, -19, -7] mm at steps 15-25. With tracking the gripper passes btn0 at +9...+10 mm lateral at step 30 and latches (44-65 N within steps 28-30); without it +22...+64 mm, later and softer contact, 1/4 latched. The board pose measured from `rl_look` and the close-range camera view disagree by ~2 cm at btn0; the source (camera calibration, FK across poses) is open.
+- P85H resumed on the PC on 11.12 (~16:30) from 188.42M with the curriculum fixes (fine step 0.02 from alpha 0.8, 20 % of episodes from `rl_start`), 8 envs (15 GB WSL RAM; 16 envs need ~18 GB, a possible cause of the crash, unconfirmed).
+
+### 8.23 P85H: loose force until the measuring pose is reached (PL 6.106)
+
+- After the resume from 188.42M, alpha_max reached 0.92 at 196.85M and stalled for ~6M steps (frontier success 0.22-0.26, threshold 0.5).
+- As the starts moved toward `rl_look`, contact forces rose: trips at the 80 N stop 0.20 -> ~0.51 per 200 episodes, median peak 49 -> ~81 N, success 0.80 -> ~0.42. A trip without a press counts as a failure, so the force limit held back the start curriculum. P85H had also changed two things at once versus P85G: the start pose and the slow-down thresholds (28.5/50 N instead of 40/70 N).
+- Resumed from 202.72M with the order of difficulty used in P85F: stop limit from 150 N, lowered in 5 N steps to 80 N only after alpha_max reaches 1.0; slow-down thresholds 40/70 N. The eval env still stops at 80 N.
+- Result (212.62M, env P85H, h=2000): alpha_max reached 0.94 twice and fell back to 0.92 each time (frontier success 0.31-0.54); rollout success rose from ~0.44 to 0.64-0.74, but 20-35 % of episodes still exceeded 150 N (median peak 62-82 N), so the loose limit did not lower contact forces. The limit never started to tighten. Periodic eval from `rl_look` (n=20 per point, 80 N stop, 25 points): 0-1/20. Criterion (>= 85/100 from `rl_look`) not met; no formal n=100 run.
+
+### 8.24 Board geometry, simulation vs lab; P85Z from scratch (PL 6.107)
+
+- The rigid simulated cap layout refitted to the 11.12 images (all from `rl_look`) leaves a repeatable residual of ~4-5 mm at btn1 and btn4, ~1-3.5 mm at the others. Errors along the camera axis are not observable this way.
+- Training always used an upright board (R = I); the camera measured ~4-9 deg yaw in the lab.
+- P85G, loop from `rl_start`, n=100, h=2000, env P85G, base 0.20, random delay 0-1: upright board 96/100; yaw 6 / roll -3 deg, correctly measured, 97/100; position error +/-30 mm per axis instead of +/-15 mm, 90/100. Neither reproduces the hardware misses at the upper corners, so their cause is still open.
+- P85Z stage A prepared: from scratch, start at `rl_look`, board rotation +/-10/5/5 deg, loose joint speed, button force and force stop; limits tightened later, one at a time. Gate to stage B >= 70/100 from `rl_look`; final criterion >= 85/100 in the full envelope.
+- P85Z stage A at 12.8M steps (n=100, h=2000, d=0, start `rl_look`, base 0.20, continuous): 99/100, median 98 steps; with joint speed 0.873 rad/s 98/100; with the 10/20/5 N button 76/100, zero-shot. The start at `rl_look` is learnable from scratch, although fine-tuning from `rl_start` (P85H) did not reach it; the two runs also differ in the limits, so the comparison is not clean. Corner caps are pressed at a median of 51-65 deg to their axis.
+- P85Z stage B final checkpoint, 20.8M steps (same protocol, stage B env: 10/20/5 N button, joint speed 0.873 rad/s, force stop 150 N): 81/100, gate >= 85/100 NOT met; 14 force stops, Spot contact 2/100, peak force median 67 N, p90 167 N. With the force stop at 80 N, zero-shot: 60/100. A preliminary 19.7M check on the same seeds gave 86/100 (within the spread at n=100, not a substitute for the final check). Excess force, not position, is the main failure. Stage D (force stop 150 -> 80 N adaptive, action-rate cost 0.02 -> 0.3, lr 5e-5) was nevertheless started from 20.8M as a deliberate deviation: the stage B eval curve was flat from 16.8M and force, the subject of stage D, dominated the failures. Stage D stalled at a 95 N force stop from 22.0M (training success 0.76-0.79 < 0.85 needed to lower it, peak force median ~63 N throughout); a per-step force penalty above 40 N (k=10, linear, capped at 3x) was added at 24.9M and kept for stage E. The penalty did not change the course: stage D ended at 28.8M with the force stop at 95 N (peak force median 62-70 N, last-5 eval 0.70); stage E (full envelope: board slip, base height 0.18-0.65 m) ran 28.8M -> 36.8M, the force stop went back to 100 N, training success 0.72-0.74, ~26 % force stops.
+- P85Z final, 36.8M (n=100 per height, h=2000, d=0, start rl_look, stage E env, force stop 80 N), bases 0.20 / 0.40 / 0.62 m: 60 / 72 / 45 per 100; force stops 38 / 29 / 55; Spot contact 1 / 1 / 21; peak force median 64 / 62 / 85 N. With a 100 N stop: 71 / 82 / 50. Criterion (>= 85/100 at each height, Spot <= 5/100) NOT met.
+- P85G (178.62M, bridge model) in the same stage E env and protocol, but started from rl_start (its training start): 89 / 84 / 68 per 100; force stops 10 / 14 / 28; Spot 0 / 1 / 2; peak force median 45 / 52 / 59 N. P85G is better at every height and presses 10-25 N softer; training from scratch at rl_look (stages A-E, 36.8M steps) did not produce a replacement. Negative result: the force constraint, approached by an adaptive stop and a per-step penalty, was not learned below ~95 N.
+- Wrist branch (docs 6.108): a 6-DOF arm has two wrist solutions for one tool pose, (j4, j5, j6) and (j4+pi, -j5, j6+pi); Cartesian velocity control keeps the start branch for the whole episode. P85G lives in the rl_start branch, P85Z in the rl_look branch, where the wrist hits caps and the floor. rl_look with the wrist flipped gives the same camera view; P85G from there, zero-shot (n=48, h=2000, d=0, stage E env, 80 N): 81 / 69 / 40 % at base 0.20 / 0.40 / 0.62 m. Hypothesis: the P85H failure (start curriculum toward rl_look) had the same cause.
+- Rubbing: both models slide the gripper along the caps in contact instead of backing off and retrying; longest stretch of sideways travel at contact force >= 8 N, median per episode (n=48): P85Z 108 / 97 mm, P85G 72 / 62 mm (base 0.20 / 0.62). P85Z backs off before 46 % of presses, P85G before 84 %. Added rub_guard: a stretch above a threshold ends the episode as a failure, threshold 150 -> 40 mm over 4M steps.
+- P85GF: P85G fine-tuned from the flipped rl_look in the stage E env with rub_guard, 80 N force stop, +8M steps (started 16.12). Criterion: >= 70/100 per height with rub stop 40 mm and force stop 80 N, Spot <= 5/100. Stopped at 182.62M by the stop rule (evals 0/20). Two setup errors: the rub counter used the peak force over the whole 124 ms control step, so backing off right after a touch counted as rubbing; and the start had j6 = -pi/2 instead of +3pi/2 - the observation holds raw joint angles, so the policy sees a different state (P85G from the flipped pose, base 0.20, n=56: 50/56 vs 39/56). With contact required at both ends of a step: longest rub stretch median / p90 per episode P85G 32 / 47 mm, P85Z 43 / 101 mm (base 0.20). Restarted as P85GF2 (rub stop 80 -> 40 mm), 17.12.
+- P85GF2 result (18.12, final 186.64M; n=100, h=2000, d=0, flipped rl_look start, P85GF2 env, rub stop 40 mm, force stop 80 N), P85GF2 vs P85G under the same conditions: base 0.20 71 vs 63/100 (rub trips 16 vs 19, force trips 11 vs 16), base 0.40 50 vs 53/100 (rub trips 32 vs 22, force trips 20 vs 25); Spot <= 3/100. Criterion failed at 0.40; evaluation stopped before 0.62. Longest rub stretch median / p90 unchanged (27-30 / 41-45 mm for both). Negative result: an episode-ending rub threshold alone did not shorten rubbing in 8M fine-tuning steps; eval success was flat (0.40-0.65, n=20) once the threshold reached 40 mm.
+- Measure loop in training (docs 6.109, `loop_reset`): after every latched target, and after 400 steps without one (retry), the arm is reset to the start pose at rest (the Kortex return move, not counted in the horizon); the board moves 0-15 mm in a random direction (at most 50 mm; Spot moving) and is re-measured (new perception bias). Matches the hardware loop, where each button is a separate run from the look pose. No per-step time cost: with a 2000-step horizon and a force trip costing one press, it could make deliberate force trips pay off.
+- P85G zero-shot in the loop (n=100, h=2000, d=0, flipped rl_look start, P85GL env, 80 N): bases 0.20 / 0.40 / 0.62: 91 / 71 / 25; force trips 9 / 30 / 73; steps per latched button median 46 / 53 / 65. Without the loop, base 0.20: 50/56. Failures are almost only force trips, rising with the base height.
+- P85GL: P85G fine-tuned in the loop, +8M steps, started 18.12. Criterion: >= 90 / 80 / 50 at the three bases, Spot <= 5/100. Result (final 186.64M; n=100, h=2000, d=0, loop, flipped start, P85GL env, 80 N), P85GL vs P85G: 93 vs 91, 84 vs 71, 74 vs 25 at bases 0.20 / 0.40 / 0.62; force trips 7 vs 9, 16 vs 30, 26 vs 73; peak force median 39 / 40 / 58 N vs 44 / 53 / 99 N; steps per latched button median 46 / 46 / 56 vs 46 / 53 / 65 (p90 at 0.62: 104 vs 163); Spot <= 1. Criterion passed. The gain is a gentler press; training in the deployment loop removed the train/deploy mismatch. Bridge scene `p85gl`; not yet tested on the dummy or the arm.
+- Bridge matched to P85GL (21.12): the bridge's force limit (slows from 28.5 N, no push at 50 N, stop at 80 N) differs from training (40 / 70 / 80 N). P85GL with the bridge limit in sim (h=2000, d=0, loop, flipped start, P85GL env): 91/100 at base 0.20 (93/100 with the training limit, same seeds), 34/42 at 0.40, 28/42 at 0.62. Return path (10 cm retreat, straight joint move to the flipped look pose), kinematic check: 665 returns, 0 contacts. GUI: scene sets the loop start pose; Retry repeats the same button after a new Measure.
+- P85GL on the mock driver (21.12; scene p85gl, base 0.195 m, nominal board, 50 N limit, up to 2400 steps, continuous run without return/Measure, 3 runs): 5/5, 2/5, 2/5 (9/15, compromised by independent board rotation draws in the mock and bridge, discovered 22.12; repeat before comparing with P85G). Both aborts: 88 and 82 N, 3-6 steps after btn1 latched, on the way to btn2. The loop retreats 10 cm after each button, so this transition does not occur there; the loop itself was not run on the mock.
+- Lesson: angle-wrapping of continuous joints is part of the observation contract; a pose that is physically identical can be out of distribution.
+
+<a id="hardware-run-0010"></a>
+### P85GL hardware trial on Spot, 22 December 2026
+
+The operator confirmed all five targets in one sequence. Four targets were completed on the first attempt. The first attempt at B3 ended with a skip and the second succeeded. Thus 5/5 describes target coverage, 4/5 describes first-attempt completion and 5/6 describes operator-confirmed attempts. A single completed sequence cannot establish a hardware success probability comparable to the 93 successful simulation episodes out of 100 at a base height of 0.20 m.
+
+![Target completion and time allocation](img/p85gl_0010/completion.png)
+
+**Figure A. Cumulative target completion and elapsed time on the physical robot.** Each label B*i*.*j* identifies target *i* and its one-based attempt number *j*. Circles mark operator confirmations. The cross marks the unsuccessful first attempt at B3. The lower panel separates time before each attempt from the interval between the first running status and the operator command. The first interval starts at bag recording onset. Of the 375.3 s to final confirmation, 29.1 s preceded the first attempt, 201.2 s elapsed between attempts, 84.1 s were spent on the skipped attempt and 60.9 s on confirmed attempts. The recording does not isolate software startup time within the gaps.
+
+![Distance, force and tracking traces](img/p85gl_0010/telemetry.png)
+
+**Figure B. Estimated target distance, raw force magnitude and visual tracking corrections by attempt.** Time is relative to each attempt and the horizontal scale varies by row. Distance is the bridge estimate. Force is the Euclidean norm of the recorded force vector before bridge filtering and taring. The right column shows the estimated translation of the board relative to the initial measurement in the arm base frame. The peak vertical correction during the first two seconds ranged from +29 to +32 mm across attempts. Its cause remains unresolved. B1.1 shows a nearly monotonic approach, whereas B3.1 shows repeated reversals. The phone recording suggests possible wrist contact on B4.1, so operator confirmation alone cannot establish fingertip precision.
+
+**Reproduction and collection protocol.** Use the closed, single-file ROS 2 SQLite bag `2026-12-23_0010_p85gl` (recording started at 16:10:53 CET on 22 December despite the NUC directory date). Preserve the original bag, camera calibration and images, phone video, model identifier, code revision, initial pose and controller settings. Record all attempts including failures. For one tracked sequence per bag, retain `/rl_supervisor/status`, `/rl_supervisor/cmd` and `/kinova_tool_wrench`. The exporter expects one target per attempt and a pressed or skipped decision. Review interrupted or missing decisions separately and keep them in the evaluation log.
+
+```bash
+source /opt/ros/humble/setup.bash
+/usr/bin/python3 ros2_bridge/tools/plot_press_run.py "$BAG_DB3" "docs/img/$RUN_ID"
+```
+
+Set `BAG_DB3` to the file path and use a unique `RUN_ID` for each sequence. Archive the [attempt table](img/p85gl_0010/attempts.csv), [completion PDF](img/p85gl_0010/completion.pdf) and [telemetry PDF](img/p85gl_0010/telemetry.pdf). For later comparisons, report completed sequences over all started sequences, first-attempt completions per target, retries, elapsed time and contact quality. Annotate contact as fingertip, other or unclear from video and report unclear cases separately. Keep simulation and hardware denominators separate.
+
 ## 9. Negative results worth reporting
 
 | hypothesis / intervention | outcome | PL |
@@ -668,6 +743,9 @@ easier than the hardware; the reason is not known.
 | virtual wall with a real board | fails pre-registered criterion 3x | 6.62 |
 | Webots closed loop as a success benchmark | cannot measure success | 6.58-6.60 |
 | fine-tuning a new start pose and gripper at once (PH85) | no completed episodes in 16M | 6.81 |
+| start-pose curriculum to the measuring pose (P85H, first run) | stuck at alpha 0.9-1.0, worse also from the old start | 6.104 |
+| same, resumed with a loose force limit (150 N) until rl_look | alpha stuck at 0.92-0.94, eval from rl_look 0-1/20, contact forces not lower | 6.106 |
+| board pose from the measuring pose only, no close-range tracking | btn0 4/4 -> 1/4 | 6.105 |
 
 ## 10. Methodological lessons (protocol rules adopted)
 
@@ -695,6 +773,8 @@ easier than the hardware; the reason is not known.
 13. Shutdown and supervision logic must live on the machine, not in the supervising session.
 
 ## 11. Limitations and open issues
+
+> Status 2026-12-11: parts of this section are historical. Hardware results exist (8.17, 8.20, 8.22); the lab gripper is a Robotiq **2F-85** (measured 19.11; the Web App entry "2F-140" is a lab configuration error), so the 2F-140 items below describe an earlier, superseded assumption.
 
 - No hardware result yet. Unmeasured on hardware: wall-clock loop dead time and its tail,
   perception delay, arm step response (filter retuning), TCP offset in the Kinova Web App,

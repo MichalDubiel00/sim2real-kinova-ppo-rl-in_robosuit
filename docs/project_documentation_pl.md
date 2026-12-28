@@ -8667,6 +8667,257 @@ Checklista: `docs/CHECKLISTA_p85g.md`.
 
 Dokładności śledzenia w liczbach nie da się podać: klatki z 3 grzybkami dają niejednoznaczne PnP (błędy rzędu metrów), a z 4–5 grzybkami w biegu jest ich za mało.
 
+### 6.104. Start z innej pozy, pętla z pomiarem przed każdym przyciskiem i kurikulum P85H (2026-12-10)
+
+**Ogranicznik 50 N w symulacji** (P85G, n=100, h=2000, env P85G, baza 0,20, d=0; kryterium przed biegiem: spadek co najwyżej 5 punktów): 70 N 76/100, 50 N 77/100; zatrzymania siłą 22 i 21, mediana szczytu 54 i 51 N. Kryterium spełnione.
+
+**Start z pozy pomiarowej.** Z `rl_look` (Web App [0, 328.1, 216.7, 0, 11.5, 90]°) P85G zero-shot daje 1/100: 93 zatrzymania siłą, kontakt ze Spotem w 46. Kamera nadgarstka patrzy wzdłuż osi narzędzia; w `rl_start` i `rl_look` narzędzie celuje w tablicę (+x), różnica to wysokość (ok. 45 cm) i obrót chwytaka wokół osi o 90°. Poza z obrotem jak w `rl_start` (IK) widzi tylko 3–4 grzybki, bo j3 dochodzi do limitu.
+
+**Pozy pośrednie** na prostej w stawach `rl_start` + α(`rl_look` − `rl_start`), P85G, ogranicznik 50 N, baza 0,20:
+
+| α | n | sukces | zatrzymania siłą | kontakt ze Spotem |
+|---|---|---|---|---|
+| 0 | 100 | 77 | 21 | 0 |
+| 0,2 | 50 | 34 | 14 | 3 |
+| 0,4 | 50 | 25 | 22 | 2 |
+| 0,6 | 50 | 35 | 14 | 0 |
+| 0,6 | 100 | 55 | 39 | 5 |
+| 0,7 | 50 | 31 | 15 | 1 |
+| 0,8 | 50 | 21 | 18 | 6 |
+| 0,9 | 50 | 4 | 37 | 19 |
+| 1 | 100 | 1 | 93 | 46 |
+
+**Pętla z pomiarem przed każdym przyciskiem** (`training/eval_loop.py`). Po każdym zatrzasku ramię wraca do pozy startowej w spoczynku, filtry poleceń i kolejka opóźnienia są zerowane, obserwowana tablica równa się prawdziwej (zsunięcie widziane = zsunięcie wykonane), a błąd percepcji losowany jest od nowa. Czas powrotów nie liczy się do horyzontu. Kryterium przed biegiem: pętla z `rl_s` (α=0,6) co najmniej 72/100.
+
+| wariant (n=100, te same ziarna) | sukces | przycisków | zatrzymania siłą | mediana szczytu siły | kontakt ze Spotem |
+|---|---|---|---|---|---|
+| ciągły, `rl_start` | 77 | 4,3 | 21 | 51 N | 0 |
+| ciągły, α=0,6 | 55 | 3,6 | 39 | 62 N | 5 |
+| pętla, α=0,6 | 49 | 3,4 | 22 | 29 N | 4 |
+| pętla, `rl_start` | 94 | 4,8 | 6 | 25 N | 0 |
+
+Kryterium dla `rl_s` niespełnione. Pętla z `rl_start` podnosi sukces o 17 punktów i obniża medianę szczytu siły o połowę. Większość porażek biegu ciągłego zaczyna się więc od stanu po poprzednim przycisku (ramię przy tablicy, nowy cel), a nie od samego celu.
+
+**Most i GUI.** `--done` (przyciski zatrzaśnięte wcześniej, dla ściany na wciśniętych). Przycisk Loop w GUI: dla każdego przycisku `rl_look` → Measure → Home → rl_via → rl_start → most z jednym celem i `--retreat 0.10` → rl_start → rl_via → Home → rl_look. Do wyboru jest też `rl_s` jako poza startowa (Web App [0, 14.5, 222.7, 72.0, 320.6, 126.0]°, dojazd tylko z `rl_look`). Logikę sprawdzono w GUI offscreen z atrapami goto, Measure i mostu.
+
+**P85H: kurikulum pozy startowej** (`training/configs/arm_p85h.yaml`, `training/run_p85h.sh`, PC, 16 envów). Start z P85G (178.62M), ogranicznik 28,5/50/80 N, `pressed_radius` 0,04. Poza startowa = `rl_start` + α(`rl_look` − `rl_start`): połowa epizodów na froncie [α_max − 0,1, α_max], reszta w [0, α_max]; α_max rośnie o 0,1 po 100 epizodach frontu z sukcesem ≥ 0,6, spada poniżej 0,2. Ocena w trakcie zawsze z `rl_look`. Pozy pośrednie bez kontaktu ze Spotem i tablicą (α co 0,1). Kryterium: start z `rl_look`, baza 0,20, n=100, h=2000: sukces ≥ 85/100, kontakt ze Spotem ≤ 5/100. Stop: α_max < 0,5 po +6M. Budżet +16M (start 10.12, ok. 260–360 kroków/s).
+
+**Wynik P85H** (przerwany 11.12 ok. 6:11 przez awarię WSL na PC, ostatni checkpoint 188.42M, +9,8M): α_max 0,9 po ok. 1M kroków, potem do końca wahania 0,9 ↔ 1,0 (na `rl_look` sukces frontu poniżej 0,2). Ocena w trakcie z `rl_look` (48 × 20 epizodów): 0–5 %. Start z `rl_start` (n=100, h=2000, env P85G, baza 0,20, 50 N): pętla 86/100, ciągły 70/100, wobec P85G 94 i 77. Kryterium niespełnione, model gorszy od P85G także ze `rl_start`; biegu nie wznowiono. Ostatni krok do `rl_look` to obrót chwytaka o 90° wokół osi, którego polityka się nie nauczyła.
+
+### 6.105. Lab 11.12: pętla z pomiarem na sprzęcie, górne narożne i rola śledzenia (2026-12-11)
+
+**Ustawienia:** P85G, horyzont 2400 kroków, ok. 8 Hz, Spot leżący. Tryb pętli z GUI (6.104): przed każdym przyciskiem Measure z `rl_look`, start z `rl_start`, jeden cel na bieg mostu, `--retreat 0.10`. Ogranicznik siły 50 N (biegi p1–p7) i 40 N (p8–p14). Bagi: `logs/hw/2026-12-11/2026-12-11_{2017…2208}_loop` (zegar NUC, +8 h), csv `p1_b*`–`p14_b*`. Plik `p7_b0`/`p7_b2` nadpisał bieg przy 40 N (p8); wyniki pierwotnego p7 dla btn0/btn2 są tylko w logu GUI.
+
+**Wyniki według przycisku** (✓ = zatrzask potwierdzony przez operatora):
+
+| przycisk | ze śledzeniem `--track`, 50 N | bez śledzenia, 40 N |
+|---|---|---|
+| btn0 (środek) | 4/4 (p1, p3, p4, p5), każdy ok. 4,2 s | 1/4 (p10 ✓ 4,4 s; p9, p13, p14 ✗) |
+| btn1 (góra lewo) | 1/3 (p3 ✓ 20,5 s; p4, p5 ✗) | 0/1 (p10) |
+| btn2 (góra prawo) | 0/1 (p7: Spacja bez zatrzasku, PRESSED w logu fałszywe) | 0/1 (p8: zatrzymanie siłą 70 N) |
+| btn3 (dół prawo) | 1/1 (p7, 29,4 s) | – |
+| btn4 (dół lewo) | 1/1 (p7, 11,3 s) | – |
+
+Bieg p2 nie jest liczony (btn0 został zatrzaśnięty z p1). Żaden bieg nie dał 5/5. Kryterium serii zapisane przed biegami (3 × 5 przycisków w pętli) nie zostało zrealizowane, bo serie przerywały błędy kodu i przesunięcia tablicy.
+
+**Błędy kodu poprawione w trakcie:**
+- przy zamykaniu `rclpy` sesja zenoh czasem nie zamyka się w terminie (`RuntimeError: Failed to close the session`); most i `cap_probe` kończyły się kodem 1 mimo ukończonego biegu lub pomiaru, a pętla stawała. `rclpy.shutdown()` w moście, `cap_probe` i GUI w `try/except`; GUI rozlicza bieg po linii `[operator] btnX: PRESSED/SKIPPED`, nie po kodzie wyjścia;
+- pole `latched` w GUI: przyciski zatrzaśnięte przed startem pętli (wznowienie przerwanego biegu, przekazywane jako `--done`).
+
+**Tablica przesuwa się przy narożnych.** Measure przed kolejnymi przyciskami w p7: y tablicy +0,004 → −0,041 (po btn2) → −0,001 (po btn3) → +0,060 m z przechyłem 9,3° (po btn4, poza zakresem treningu). Mocowanie tablicy nie wytrzymuje bocznego pchania; pętla dzięki pomiarowi przed każdym przyciskiem wciska mimo to dolne narożne.
+
+**Górne narożne: pudło przy pierwszym podejściu.** Położenie chwytaka względem grzybka btn1 (układ tablicy, z Measure i FK) w chwili pierwszego podejścia: p3 [−17, 31, −21] mm, p5 [−19, 19, −31] mm, p10 [−22, −30, 8] mm. Chwytak trafia 2–3 cm obok kopułki (promień ok. 2 cm); kolejne próby schodzą 3–7 cm poniżej i za płaszczyznę grzybka, podważają go od spodu i przesuwają tablicę. Przyczyna nieustalona.
+
+**Test dotykowy (13:36).** Czubek chwytaka ustawiony Cart. Joystickiem na środku kopułki, różnica FK − grzybek z Measure: btn0 6 mm wzdłuż normalnej, 11 mm w bok; btn1 5 mm i 23 mm. Przy wyzerowanym yaw tablicy (zmierzony 5,5–6,4° przez cały dzień, roll −3,4° bez zmian) 8 i 8 mm. Bieg z wyzerowanym yaw (p13) chybił btn0; p14 ze zmierzonym yaw też chybił, więc test nie rozstrzyga.
+
+**Śledzenie kamerą przy btn0.** W każdym podejściu do btn0 tracker w krokach 15–25 przesuwa tablicę o ok. [6, −19, −7] mm (powtarzalne między biegami); biegi p9–p14 bez śledzenia. Odległość chwytaka od grzybka btn0 w y w kroku 30: ze śledzeniem +9…+10 mm (p3–p5), bez +22, +27, +64, +38 mm (p9, p10, p13, p14). Siła przy udanych zatrzaskach rośnie do 44–65 N w krokach 28–30; w p13/p14 kontakt przychodzi 1–2 kroki później i narasta wolno (szczyt 61 i 29 N), bez zatrzasku. Wniosek: pozycja z Measure z `rl_look` i z kamery z bliska różnią się przy btn0 o ok. 2 cm, a korekta trackera sprowadzała trasę na grzybek. Źródło różnicy (kalibracja kamery, FK w różnych pozach) nieustalone. Przy btn1 tracker dawał do 56–60 mm korekty, ale pudło występuje także bez niego.
+
+**Siła 40 vs 50 N.** Przy 40 N btn0 zatrzasnął się raz (33 N); zatrzymanie siłą (70 N) zakończyło p8 przy btn2. Danych za mało, by przypisać porażki samemu progowi.
+
+**P85H na PC.** Wznowienie zaplanowane rano nie doszło do skutku (urwane połączenie). Wznowione 11.12 ok. 16:30 z 188.42M, z poprawkami kurikulum (krok 0,02 od α = 0,8; 20 % epizodów z `rl_start`), 8 envów × 2048 (ten sam batch 16 384). WSL ma 15 GB, a 16 envów potrzebuje ok. 18 GB; możliwa przyczyna nocnej awarii, niepotwierdzona. Cel 212.62M.
+
+**Otwarte:** przyczyna pudła przy górnych narożnych; rozbieżność ok. 2 cm między pomiarem z `rl_look` a widokiem z bliska; sztywne mocowanie tablicy.
+
+### 6.106. P85H: luźna siła do osiągnięcia `rl_look` (2026-12-12)
+
+**Obserwacja.** Po wznowieniu z 188.42M α_max doszło do 0,92 przy 196.85M i nie ruszyło się przez kolejne ok. 6M kroków (sukces na froncie 0,22–0,26 przy progu 0,5). Wraz z przesuwaniem startów w stronę `rl_look` rosła siła kontaktu (okna po 200 epizodów, limit zatrzymania 80 N):
+
+| krok | sukces | przekroczenia 80 N | mediana szczytu siły |
+|---|---|---|---|
+| 178.69M (początek P85H, starty prawie tylko z `rl_start`) | 0,80 | 0,20 | 49 N |
+| 186–190M | ok. 0,55 | ok. 0,41 | ok. 68 N |
+| 198–202M (α_max 0,92) | ok. 0,42 | ok. 0,51 | ok. 81 N |
+
+Epizod z przekroczeniem bez wciśnięcia liczy się jako porażka, więc limit siły hamował kurikulum startu. W P85H zmieniono naraz dwie rzeczy względem P85G: pozę startową i progi zwalniania ogranicznika siły (28,5/50 N zamiast 40/70 N).
+
+**Zmiana (wznowienie z 202.72M, α_max 0,92).** Kolejność trudności jak w P85F: najpierw start z `rl_look` przy luźnym limicie, potem zaostrzanie siły. Limit zatrzymania startuje od 150 N i schodzi krokami 5 N do 80 N (sukces ≥ 0,85 w oknie 200 epizodów) dopiero, gdy α_max osiągnie 1,0 (`force_stop_adaptive.after_start_curriculum`). Progi zwalniania 40/70 N jak w P85G. Środowisko ewaluacyjne nadal zatrzymuje przy 80 N. Cel budżetu bez zmian: 212.62M.
+
+**Wynik (koniec 13.12 07:17, 212.62M, env P85H, h=2000).** α_max nie przekroczyło 0,92 na stałe: dwa razy doszło do 0,94 (210.6M, 211.9M) i wróciło do 0,92; sukces na froncie 0,31–0,54. Sukces w rolloutach (mieszanka startów, limit 150 N) wzrósł z ok. 0,44 do 0,64–0,74. Przekroczenia limitu 150 N: 0,20–0,35 na okno, mediana szczytu 62–82 N, czyli luźny limit nie obniżył sił kontaktu. Limit nie zaczął schodzić do 80 N, bo α_max nie doszło do 1,0. Ewaluacja okresowa ze startu w `rl_look` (n=20 na punkt, limit 80 N, 25 punktów od 202.9M): 0–1/20. Kryterium (≥85/100 z `rl_look`) nie spełnione; formalnej oceny n=100 nie przeprowadzono.
+
+### 6.107. Geometria tablicy: symulacja a pomiary z labu; przygotowanie P85Z od zera (2026-12-13)
+
+**Układ grzybków.** Sztywny układ 5 grzybków z symulacji dopasowano ponownie do zdjęć z 11.12 (wszystkie z `rl_look`). Błąd reprojekcji jest powtarzalny: btn1 i btn4 ok. 5–7 px (ok. 4–5 mm), pozostałe ok. 1–3,5 mm. Błąd wzdłuż osi kamery nie jest w ten sposób mierzalny.
+
+**Obrót tablicy.** W dotychczasowych treningach tablica była zawsze prosta (R = I), w labie kamera mierzyła yaw ok. 4–9°. Dodano losowy obrót tablicy w epizodzie (`board_rot_noise`); obserwacje środowiska i mostu przy tym samym obrocie są zgodne do 0,1 mm.
+
+**Wpływ na P85G** (pętla z `rl_start`, n=100, h=2000, env P85G, baza 0,20, d losowe 0–1, te same ziarna resetu):
+
+| wariant | sukces | zatrzymania siłą |
+|---|---|---|
+| tablica prosta, błąd pozycji ±15 mm na oś (jak w treningu) | 96/100 | 4 |
+| yaw 6°, roll −3° (poprawnie zmierzone) | 97/100 | 3 |
+| tablica prosta, błąd pozycji ±30 mm na oś | 90/100 | 10 |
+
+Poprawnie zmierzony obrót nie pogarsza P85G. Większy błąd pozycji daje umiarkowany spadek. Żaden z tych czynników nie odtwarza w symulacji skuteczności górnych narożnych z labu; przyczyna pudła 2–3 cm pozostaje otwarta.
+
+**P85Z, etap A** (`training/configs/arm_p85z.yaml`, `training/run_p85z.sh`): trening od zera ze startem w `rl_look`. Od początku obowiązują: pętla 8 Hz, limity twist, martwy czas, EMA, `target_wall`, `slow_zone`, obrót tablicy ±10/5/5° i błąd pozycji ±25 mm. W etapie A luźne są: prędkość stawów 2,0 rad/s, przycisk 5 N, zatrzymanie siłą 150 N, kara za zmianę akcji 0,02, wysokość bazy 0,18–0,25 m, bez przesuwania tablicy. Przejście do etapu B: ≥ 70/100 z `rl_look` (n=100, h=2000, env etapu A, baza 0,20, d=0). Stop: brak sukcesu w każdym punkcie ewaluacji (n=20) do 12M kroków. Budżet 20M. Kolejne etapy zaostrzają po jednym warunku. Kryterium końcowe: ≥ 85/100 w pełnej obwiedni, Spot ≤ 5/100. Koniec eksperymentu najpóźniej 27.12.2026.
+
+**Wynik etapu A (2026-12-14, punkt 12.8M).** Pierwszy sukces w ewaluacji przy 1.6M kroków, od 3.2M sukces 0,85–1,0 (n=20 na punkt). Ocena: n=100, h=2000, d=0, start w `rl_look`, baza 0,20, bieg ciągły bez powrotów:
+
+| środowisko | sukces | kroki (mediana) | mediana / p90 szczytu siły |
+|---|---|---|---|
+| etap A (przycisk 5 N, stawy 2,0 rad/s) | 99/100 | 98 | 47 / 102 N |
+| etap A + stawy 0,873 rad/s | 98/100 | 94 | 48 / 100 N |
+| etap A + przycisk 10/20/5 N | 76/100 | 512 | 63 / 143 N |
+
+Bramka etapu A (≥ 70/100) spełniona. Start w `rl_look` jest więc wyuczalny od zera, choć fine-tuning z `rl_start` (P85H) do niego nie doszedł; warunki obu biegów różnią się też limitami, więc porównanie nie jest czyste. Grzybki narożne są wciskane pod kątem 51–65° (mediana, etap A). Limit stawów nie kosztuje nic, dlatego etap B łączy go z siłą przycisku (`arm_p85z_b.yaml`, bramka ≥ 85/100).
+
+**Wynik etapu B (2026-12-14, punkt 20.8M, koniec budżetu).** Start z punktu 12.8M etapu A. Reguła stopu przy 16.8M spełniona (średnia z 5 ewaluacji 0,86, próg 0,5). Ocena: n=100, h=2000, d=0, start w `rl_look`, baza 0,20, bieg ciągły:
+
+| punkt | środowisko | sukces | zatrzymania siłą | Spot | mediana / p90 szczytu siły |
+|---|---|---|---|---|---|
+| 20.8M | etap B (stop 150 N) | 81/100 | 14 | 2 | 67 / 167 N |
+| 20.8M | etap B ze stopem 80 N | 60/100 | 37 | 2 | 67 / 142 N |
+| 19.7M (wstępnie) | etap B (stop 150 N) | 86/100 | 13 | 2 | 69 / 164 N |
+| 19.7M (wstępnie) | etap B ze stopem 80 N | 61/100 | 38 | 2 | 69 / 135 N |
+
+Bramka etapu B (≥ 85/100 w punkcie końcowym) **nie jest spełniona**. Punkt 19.7M oceniono przed końcem biegu, na tych samych ziarnach, więc nie zastępuje oceny końcowej; różnica 81 i 86 mieści się w rozrzucie przy n=100. Dominującą przyczyną niepowodzeń jest siła, nie położenie. Etap D (`arm_p85z_d.yaml`): stop siłą obniżany adaptacyjnie ze 150 do 80 N, kara za zmianę akcji 0,02 → 0,3 w 2M kroków, learning rate 5e-5; bramka ≥ 85/100 przy 80 N, stop przy średniej z 5 ewaluacji < 0,5 w punkcie 24.8M.
+
+Etap D uruchomiono od punktu 20.8M mimo niespełnionej bramki B, jako świadome odstępstwo od planu: krzywa ewaluacji etapu B stoi od 16.8M (średnia z 5 ewaluacji 0,87–0,89), a większość niepowodzeń to zatrzymania siłą, którym poświęcony jest etap D. Zatrzymanie siłą obniża się dopiero przy sukcesie ≥ 85 % w treningu, więc początek etapu D jest w praktyce przedłużeniem etapu B z mniejszym learning rate.
+
+Etap E (`arm_p85z_e.yaml`, start z punktu 28.8M etapu D): pełna obwiednia, czyli przesuwanie tablicy pod naciskiem jak w P85G i wysokość bazy 0,18–0,65 m. Zatrzymanie siłą kontynuuje stan z końca etapu D (cel 80 N), kara za zmianę akcji 0,3. Etap E uruchamia się automatycznie po zakończeniu etapu D (`training/chain_p85z_e.sh`). Kryterium końcowe: n=100 na wysokość, h=2000, d=0, start w `rl_look`, środowisko etapu E, stop 80 N, bazy 0,20 / 0,40 / 0,62: sukces ≥ 85/100 na każdej wysokości, kontakt ze Spotem ≤ 5/100. Stop: średnia z 5 ewaluacji < 0,5 w punkcie 32.8M. Budżet +8M.
+
+**Etap D, przebieg do 24.9M i kara za siłę (2026-12-15).** Zatrzymanie siłą zeszło ze 150 do 95 N do punktu 22.0M i dalej nie schodziło: sukces w treningu 0,76–0,79 (próg obniżenia 0,85), 21–24 % epizodów zatrzymanych siłą, mediana szczytu siły bez zmian ok. 63 N. Polityka nie zmniejszała siły; niższy limit zamieniał tylko ogon rozkładu w zatrzymania. Reguła stopu w punkcie 24.8M spełniona (średnia z 5 ewaluacji przy 80 N: 0,64, próg 0,5). Kara za zmianę akcji osiągnęła 0,3 w punkcie 22.8M bez widocznej zmiany sukcesu i siły.
+
+Dodano karę za siłę (`force_cost: {above: 40, k: 10}`): w każdym kroku sterowania −k·(F − 40)/40, F = szczyt filtrowanej siły kontaktu w kroku, ograniczone do 3. Przycisk wymaga 20 N, zatrzask w labie łapał przy ok. 20–25 N, więc do 40 N kara nie działa. Dla modelu z 24.8M (n=48, h=2000, d=0, `rl_look`, baza 0,20) przy k=1 mediana kary w udanym epizodzie wynosiła 0,37 pkt (p90 4,6), dlatego k=10: krok przy 80 N kosztuje 10 pkt, 0,4 premii za wciśnięcie. Etap D wznowiono od 24.9M z tą karą, etap E ma ją od początku. Regułę stopu przesunięto do 26.9M (ten sam test), budżet bez zmian (28.8M).
+
+**Etapy D i E, wynik końcowy (2026-12-16).** Kara za siłę nie zmieniła przebiegu etapu D: do końca (28.8M) zatrzymanie siłą stało na 95 N, mediana szczytu siły 62–70 N, średnia z 5 ostatnich ewaluacji 0,70. Etap E uruchomił się automatycznie (28.8M → 36.8M). Limit cofnął się do 100 N i dalej nie schodził. Sukces w treningu wynosił 0,72–0,74 od 30M, a ok. 26 % epizodów kończyło zatrzymanie siłą. Reguła stopu w punkcie 32.8M spełniona (0,62).
+
+Ocena końcowa punktu 36.8M według kryterium zapisanego przed biegiem (n=100 na wysokość, h=2000, d=0, start `rl_look`, środowisko etapu E, ziarna 10000+):
+
+| Baza | Stop 80 N: sukces | zatrzymania siłą | Spot | szczyt siły med / p90 | Stop 100 N: sukces |
+|---|---|---|---|---|---|
+| 0,20 m | 60/100 | 38 | 1 | 64 / 127 N | 71/100 |
+| 0,40 m | 72/100 | 29 | 1 | 62 / 106 N | 82/100 |
+| 0,62 m | 45/100 | 55 | 21 | 85 / 195 N | 50/100 |
+
+Kryterium (≥ 85/100 na każdej wysokości, Spot ≤ 5/100) nie jest spełnione w żadnym punkcie. Główną przyczyną porażek jest siła, a przy bazie 0,62 m także kontakt ze Spotem.
+
+Dla porównania P85G (punkt 178.62M, model mostu) oceniono w tym samym środowisku etapu E i tym samym protokołem, ale ze startem w `rl_start`, na którym był trenowany. Przy stopie 80 N uzyskał 89 / 84 / 68 na 100 (bazy 0,20 / 0,40 / 0,62 m). Zatrzymań siłą było 10 / 14 / 28, kontaktów ze Spotem 0 / 1 / 2, a mediana szczytu siły wyniosła 45 / 52 / 59 N. P85G jest lepszy na każdej wysokości i naciska słabiej o 10–25 N w medianie. P85Z, uczony od zera ze startu `rl_look` (36.8M kroków w etapach A–E), nie zastępuje więc P85G jako modelu na sprzęt. Porównanie nie jest w pełni symetryczne, bo modele startują z różnych pozycji. Z kolei w pętli mostu P85G i tak rusza z `rl_start`.
+
+### 6.108. Odwrócony nadgarstek, ocieranie o grzybki i P85GF (2026-12-16)
+
+**Gałąź nadgarstka.** Dla tej samej pozy narzędzia ramię 6DOF ma dwa rozwiązania nadgarstka: (j4, j5, j6) i (j4 + π, −j5, j6 + π). Pozycja `rl_look` [0; −0,557; −2,501; 0; 0,201; 1,571] i jej odwrotność [0; −0,557; −2,501; π; −0,201; −π/2] dają identyczną pozę chwytaka i obraz kamery w dłoni (sprawdzone w symulacji). Sterowanie prędkością narzędzia (OSC w symulacji, twist na sprzęcie) przy braku nadmiarowego stawu utrzymuje gałąź startową przez cały epizod; zmiana gałęzi wymaga przejścia przez osobliwość j5 = 0. P85G pracuje w gałęzi `rl_start` (j4 ≈ π), P85Z w gałęzi `rl_look` (j4 = 0). W gałęzi P85Z nadgarstek dotyka grzybków i podłoża (n=24, baza 0,20 m: 126 kroków fizyki z siłą ≥ 60 N na nadgarstku, P85G: 0). Hipoteza, niesprawdzona: z tego samego powodu zawiódł P85H (kurikulum startu z `rl_start` do `rl_look`, czyli do drugiej gałęzi).
+
+P85G ze startu z odwróconego `rl_look` bez douczania (n=48, h=2000, d=0, środowisko etapu E P85Z, stop 80 N): 39 / 33 / 19 na 48 przy bazie 0,20 / 0,40 / 0,62 m (81 / 69 / 40 %); dla porównania z `rl_start` 89 / 84 / 68 na 100.
+
+**Ocieranie.** W nagraniach (`videos/p85z_vs_p85g_2026-12-16` na PC, skrypt `training/record_compare.py`) P85Z przesuwa chwytak po grzybkach do skutku zamiast odjechać i podejść ponownie. Pomiar (n=24, baza 0,20 m): P85Z odjeżdża od tablicy na > 3 cm przed wciśnięciem przy 46 % celów, P85G przy 84 %. Najdłuższy odcinek drogi chwytaka wzdłuż tablicy przy sile kontaktu ≥ 8 N, mediana na epizod (n=48): P85Z 108 / 97 mm, P85G 72 / 62 mm (baza 0,20 / 0,62 m). Ocierają się więc oba modele, P85Z dłużej. Na sprzęcie takie zachowanie jest niedopuszczalne (podważanie narożnych grzybków 11.12 może mieć to samo źródło).
+
+**Ograniczenie `rub_guard`.** Droga chwytaka w płaszczyźnie tablicy (y-z świata) sumuje się w krokach z siłą kontaktu ≥ 8 N; krok bez kontaktu zeruje sumę; odcinek dłuższy od progu kończy epizod jako porażkę (koszt jak przy zatrzymaniu siłą). Próg maleje liniowo 150 → 40 mm przez 4M kroków (`RubStopCurriculum`). Ten sam test da się zrobić w moście z siły i pozy narzędzia Kortexa. Przy 40 mm obecne modele kończyłyby prawie każdy epizod (P85Z 98 %, P85G 96 % przy bazie 0,20 m).
+
+**P85GF** (`arm_p85gf.yaml`, `training/run_p85gf.sh`): P85G (178.62M) douczany ze startu z odwróconego `rl_look` w środowisku etapu E P85Z (błąd percepcji 25 mm, obrót tablicy, wciśnięte grzybki jako ściana) z `rub_guard`; stop siłą 80 N, bez kary za siłę (jak P85G), lr 3e-5. Uruchomiony na PC 16.12 ok. 16:20, +8M (do 186.62M), ok. 207 kroków/s. Kryterium końcowe: n=100 na wysokość, h=2000, d=0, start z odwróconego `rl_look`, to środowisko z progiem ocierania 40 mm i stopem 80 N, bazy 0,20 / 0,40 / 0,62: sukces ≥ 70/100 na każdej wysokości, kontakt ze Spotem ≤ 5/100. Reguła stopu: średnia z 5 ostatnich ewaluacji < 0,3 w punkcie 182.62M. Na sprzęcie wymaga zapisania nowej pozycji patrzenia i sprawdzenia, że j4 i j6 nie mają ograniczeń (w modelu symulacji są ciągłe). Przygotowano też alternatywę `arm_p85z_f.yaml` (P85Z od 36.8M z tym samym ograniczeniem), nieuruchomioną.
+
+**P85GF: wynik i błędy (2026-12-17).** Bieg zatrzymano regułą stopu w punkcie 182.62M: ewaluacje przy progu 40 mm 0/20 przez cały bieg, sukces w treningu spadł z 0,5 do 0,02, 92 % epizodów kończyło ocieranie. Znaleziono dwa błędy przygotowania. (1) Licznik ocierania brał szczyt siły z całego kroku sterowania (124 ms): dotknięcie na początku kroku i odjazd w bok liczyły się jako ocieranie, czyli karane było także odejście od grzybka; 36 % zliczonej drogi przypadało na kroki bez kontaktu na końcu kroku. Poprawka: krok liczy się, gdy siła ≥ 8 N jest na obu końcach kroku. (2) Start miał j6 = −π/2 zamiast +3π/2. Obserwacja zawiera surowe kąty stawów, więc dla polityki to inne stany: P85G z odwróconego `rl_look`, baza 0,20 m, n=56, h=2000, d=0, stop 80 N: 50/56 przy +3π/2, 39/56 przy −π/2 (mediana kroków 252 wobec 542).
+
+Ocieranie po poprawce (najdłuższy odcinek w epizodzie, mediana / p90, n=56, bez progu): P85G z odwróconego `rl_look` 32 / 47 mm (baza 0,20 m), 27 / 48 mm (0,62 m); P85Z z `rl_look` 43 / 101 mm i 46 / 82 mm. Próg 40 mm kończyłby 27 % / 23 % epizodów P85G i 59 % / 59 % P85Z. Ok. 60 % drogi w kontakcie to przesuw po grzybku docelowym (rozkład liczony przy j6 = −π/2).
+
+**P85GF2** (`arm_p85gf2.yaml`, `ARM=arm_p85gf2 bash training/run_p85gf.sh`): ponowienie z obiema poprawkami, próg ocierania 80 → 40 mm przez 4M kroków; uruchomiony na PC 17.12 ok. 13:00, sukces w treningu na starcie 0,71, ok. 227 kroków/s. Kryterium i reguła stopu jak w P85GF.
+
+**Wynik P85GF2 (18.12).** Bieg doszedł do 186.64M bez zadziałania reguły stopu (średnia 5 ewaluacji przy 182.62M: 0,43). Od osiągnięcia progu 40 mm (182.62M) ewaluacje (n=20) wahały się w zakresie 0,40–0,65 bez trendu, a mediana najdłuższego odcinka ocierania w treningu pozostała na poziomie 30–35 mm; spadek sukcesu w treningu (0,64 → ok. 0,5) wynikał z przerywania epizodów, nie z krótszego ocierania. Ocena końcowa (n=100, h=2000, d=0, start z odwróconego rl_look, env P85GF2, próg ocierania 40 mm, siła 80 N), P85GF2 wobec P85G w tych samych warunkach:
+
+| baza | model | sukces | przerwania: ocieranie / siła | Spot | najdłuższe ocieranie mediana / p90 |
+|---|---|---|---|---|---|
+| 0.20 | P85GF2 | 71/100 | 16 / 11 | 2 | 27 / 41 mm |
+| 0.20 | P85G | 63/100 | 19 / 16 | 1 | 28 / 41 mm |
+| 0.40 | P85GF2 | 50/100 | 32 / 20 | 1 | 30 / 45 mm |
+| 0.40 | P85G | 53/100 | 22 / 25 | 3 | 28 / 45 mm |
+
+Kryterium ✗ (0.40: 50/100 < 70). Ocenę przerwano przed bazą 0.62, ponieważ wynik przy 0.40 rozstrzygał kryterium. Dotrenowanie nie skróciło ocierania: rozkład najdłuższego odcinka jest praktycznie taki sam jak u P85G, a różnice w sukcesie mieszczą się w rozrzucie n=100. Sam próg przerwania epizodu okazał się niewystarczającym sygnałem do zmiany zachowania przy 8M kroków dotrenowania.
+
+**Most: scena `p85g_flip`.** P85G z pozycją startową `rl_look_flip` [0, 328.1, 216.7, 180, 348.5, 270]° (`init_qpos_override` w scenie; rozwijanie j4/j6 kotwiczone na j6 = +3π/2), poza `rl_look_flip` w `labpy.py` (droga tylko z i do `rl_look`), w GUI pozycja pętli `rl_look_flip` (tylko ze sceną `p85g_flip`). Offline: z kątów Kortexa most odczytuje j6 = 4,712, poza chwytaka różni się od `rl_look` o 0,7 mm. Atrapa (`mock_labpy --plant sim --base-height 0,195`, most `--scene p85g_flip --board nominal`, bieg ciągły bez pętli, 3 przebiegi): 1/5, 4/5, 4/5 wciśnięć; dwa przebiegi zakończone siłą 95–99 N; odchyłka startu ≤ 0,44°, żaden staw przy limicie. Checklista: `docs/CHECKLISTA_lab_2026-12-17.md`.
+
+**Most: scena `p85gf2` (2026-12-21).** Konfiguracja `arm_p85gf2.yaml`, model `models/arm_p85gf2.zip`, start `rl_look_flip`; w GUI pozycja pętli `rl_look_flip` jest dozwolona ze scenami `p85gf2` i `p85g_flip`. Test okablowania sceny na atrapie z modelem P85G (baza 0,195 m, `--board nominal`, po 1 przebiegu): btn0 wciśnięty po 3,6 s, btn3 zakończony siłą 86 N; nie jest to ocena P85GF2. Checklista: `docs/CHECKLISTA_lab_2026-12-21.md`.
+
+### 6.109 P85GL: trening w pętli pomiarowej mostu
+
+Na sprzęcie każdy przycisk to osobny przejazd: powrót do pozycji patrzenia (akcja Kortexa), Measure kamerą, start polityki. Dotychczasowy trening prowadził ramię od przycisku do przycisku bez powrotu, więc polityka uczyła się innego zadania niż wykonywane w labie. Ocieranie przestaje być celem; celem jest skuteczność i krótszy czas na pojedynczym przycisku.
+
+**Tryb pętli w środowisku** (`loop_reset` w `envs/button_board.py`): po zatrzaśnięciu celu, a także po `btn_steps` krokach bez zatrzaśnięcia (ponowienie tego samego celu), ramię zostaje ustawione w pozycji startowej w spoczynku. Ruch powrotny wykonuje Kortex, nie polityka, i nie liczy się do horyzontu. Tablica przesuwa się o losowy krok 0–15 mm w losowym kierunku (ruch Spota; najwyżej 50 mm od pozycji z początku epizodu; lab 11.12: tablica przesuwała się o 4–6 cm), po czym jest mierzona na nowo: obserwowane położenie = rzeczywiste, nowy błąd systematyczny percepcji i osi. Filtr komend, kolejka opóźnienia i filtrowana siła startują od zera; szczyt siły i przerwanie przez siłę obowiązują dla całego epizodu. Kroki na przycisk (z ponowieniami) i liczba ponowień trafiają do `info` i do TensorBoard (`loop/btn_steps_median`, `loop/btn_steps_p90`, `loop/retry_per_ep`). Ocena: skrypt `lq.py` (n epizodów, statystyki na przycisk).
+
+Kara za każdy krok czasu nie została dodana: przy horyzoncie 2000 kroków i koszcie przerwania przez siłę równym jednemu wciśnięciu taka kara mogłaby uczynić celowe przekroczenie siły opłacalnym. Pośpiech wymusza dyskonto γ = 0,99 i limit kroków na przycisk.
+
+**P85G w pętli bez dotrenowania** (n=100, h=2000, d=0, start z odwróconego rl_look, env P85GL, siła 80 N):
+
+| baza | sukces | przerwania przez siłę | Spot | kroki na przycisk mediana / p90 | za pierwszym podejściem |
+|---|---|---|---|---|---|
+| 0.20 | 91/100 | 9 | 0 | 46 / 114 (5,7 s) | 0,99 |
+| 0.40 | 71/100 | 30 | 0 | 53 / 99 (6,6 s) | 0,99 |
+| 0.62 | 25/100 | 73 | 1 | 65 / 163 (8,1 s) | 0,92 |
+
+Pętla podnosi skuteczność P85G z odwróconego rl_look (bez pętli przy 0.20: 50/56). Porażki to prawie wyłącznie przekroczenia siły 80 N, rosnące z wysokością bazy.
+
+**P85GL** (`arm_p85gl.yaml`, `ARM=arm_p85gl bash training/run_p85gf.sh`): dotrenowanie P85G (178.62M) w trybie pętli, +8M kroków, siła 80 N, bez licznika ocierania; uruchomiony na PC 18.12 ok. 01:45. Kryterium (te same warunki, n=100 na bazę): sukces ≥ 90 / 80 / 50 przy bazach 0.20 / 0.40 / 0.62, Spot ≤ 5/100; obok podawana mediana kroków na przycisk względem P85G. Reguła stopu: średnia 5 ostatnich ewaluacji (n=20) poniżej 0,40 przy 182.62M.
+
+**Wynik P85GL (18.12).** Bieg doszedł do 186.64M (zakończony 12:28); reguła stopu nie zadziałała (średnia 5 ewaluacji przy 182.62M: 0,77). Ewaluacje (n=20, losowa wysokość) 0,60–0,85 w pierwszej połowie, 0,70–0,90 w drugiej. Ocena końcowa (n=100, h=2000, d=0, pętla, start z odwróconego rl_look, env P85GL, siła 80 N), P85GL wobec P85G w tych samych warunkach:
+
+| baza | model | sukces | przerwania przez siłę | Spot | szczyt siły mediana | kroki na przycisk mediana / p90 |
+|---|---|---|---|---|---|---|
+| 0.20 | P85GL | 93/100 | 7 | 0 | 39 N | 46 / 110 (5,7 s) |
+| 0.20 | P85G | 91/100 | 9 | 0 | 44 N | 46 / 114 |
+| 0.40 | P85GL | 84/100 | 16 | 0 | 40 N | 46 / 93 (5,7 s) |
+| 0.40 | P85G | 71/100 | 30 | 0 | 53 N | 53 / 99 |
+| 0.62 | P85GL | 74/100 | 26 | 1 | 58 N | 56 / 104 (6,9 s) |
+| 0.62 | P85G | 25/100 | 73 | 1 | 99 N | 65 / 163 |
+
+Kryterium ✓ (≥ 90 / 80 / 50, Spot ≤ 5). Zysk pochodzi z mniejszej siły nacisku: przerwania przez siłę spadły o połowę przy 0.40 i z 73 do 26 przy 0.62. Mediana kroków na przycisk spadła o 0 / 7 / 9 kroków (do 1,2 s), p90 przy 0.62 z 163 do 104. Przy 0.20 wynik nie różni się od P85G w granicach rozrzutu n=100.
+
+Model: `models/arm_p85gl.zip`. Scena mostu `p85gl` (`ros2_bridge/core/obs_core.py`): konfiguracja i model P85GL, start z odwróconego rl_look; w GUI łączona z pozycją pętli `rl_look_flip`. Tryb pętli i licznik ocierania są w środowisku mostu wyłączone (`NOMINAL_OVERRIDES`). Sprawdzenie offline: scena buduje się, start j = [0, −0.5568, −2.5011, π, −0.2007, 3π/2], `loop_reset` = None. Test na atrapie: niżej (21.12); na ramieniu: nie wykonany.
+
+**Dopasowanie mostu do P85GL (21.12).** Most ma inny limit siły niż trening: zwalnia od 28,5 N, przy 50 N nie dociska, przerywa przy 80 N (trening: 40 / 70 / 80 N). P85GL z limitem mostu w symulacji (h=2000, d=0, pętla, start z odwróconego rl_look, env P85GL): 91/100 przy bazie 0.20 (z limitem treningowym 93/100, te same ziarna), 34/42 przy 0.40, 28/42 przy 0.62. Limit 50 N pozostaje. Droga powrotna (cofnięcie o 10 cm wzdłuż osi x, potem prosta w przestrzeni stawów do rl_look_flip), sprawdzona kinematycznie w tych samych biegach: 665 powrotów, 0 kontaktów z tablicą, Spotem i otoczeniem. W jednym powrocie staw miał do pokonania ponad 360°; Kortex może wtedy wybrać krótszą drogę, której to sprawdzenie nie obejmuje.
+
+GUI: wybór sceny ustawia pozycję pętli (`p85gl`, `p85g_flip` → `rl_look_flip`), Auto start jedzie do pozycji startowej sceny, a przycisk Retry (R) kończy próbę i po nowym Measure ponawia ten sam przycisk, jak limit 400 kroków w treningu (decyzja operatora). Logika GUI sprawdzona z atrapami Qt i ROS; okno na laptopie otwiera się (bez ekranu), a wybór sceny ustawia właściwą pozycję pętli. Bieg na atrapie sterownika: `ros2_bridge/tools/dummy_run.sh`. Checklista: `docs/CHECKLISTA_lab_p85gl.md`.
+
+**Korekta z 22.12.** W P85GL i P85GF2 procesy Measure, mostu i atrapy mogły niezależnie losować obrót geometrii przycisków. Wspólne `NOMINAL_OVERRIDES` wyłącza teraz `board_rot_noise`. GUI zachowuje zmierzoną orientację. Wynik P85GL na atrapie poniżej oraz wcześniejsze oceny śledzenia z 22.12 wymagają powtórzenia. Wynik treningowej symulacji P85GL 93/100 przy bazie 0,20 m pozostaje bez zmian.
+
+**P85GL na atrapie (21.12, laptop).** `dummy_run.sh`, scena `p85gl`, baza 0,195 m, `--board nominal`, limit 50 N, do 2400 kroków, bieg ciągły bez powrotu i Measure, 3 przebiegi: 5/5, 2/5, 2/5 (razem 9/15, tyle samo co P85G ze sceną `p85g_flip`, tam bez pętli i przy innych przebiegach). Oba przerwania: siła 88 i 82 N, 3–6 kroków po zatrzaśnięciu btn1, przy przejściu do btn2. W pętli po każdym przycisku następuje cofnięcie o 10 cm, więc takie przejście nie występuje; pętla na atrapie nie była sprawdzana.
+
+### 6.110. P85GL na Spocie — pięć potwierdzonych przycisków w sześciu próbach (22.12.2026)
+
+Bag `2026-12-23_0010_p85gl` rozpoczął się 22.12 o 16:10:53 CET według czasu zapisu. Data w nazwie pochodzi z NUC. Telefon `PXL_20261222_151034034.mp4` obejmuje też czas poza analizowanym oknem. Wszystkie czasy poniżej liczone są od początku baga. Pomiary `caps_*_raw.npz` wykonano o 16:10:57, 16:11:44, 16:12:28, 16:13:18, 16:15:20 i 16:16:21.
+
+Operator potwierdził **5/5 różnych przycisków**, **4/5 za pierwszym podejściem** i **5/6 prób**. To jedna sekwencja sprzętowa. Wynik 93/100 z symulacji w §6.109 ma inny mianownik. Numer po kropce oznacza numer próby danego przycisku. Okno próby zaczyna pierwszy status `running` z krokiem 0 i kończy komenda operatora. Dystans pochodzi z mostu, a siła jest normą surowego wektora XYZ z `/kinova_tool_wrench` przed tarowaniem i filtrowaniem przez most.
+
+| Próba | Okno [s] | Czas [s] | Statusy | Min. dystans [mm] | Maks. siła [N] | Decyzja |
+|---|---:|---:|---:|---:|---:|---|
+| B0.1 | 29,1–38,5 | 9,3 | 76 | 15,3 | 62,0 | pressed |
+| B1.1 | 75,8–81,4 | 5,6 | 46 | 18,1 | 11,6 | pressed |
+| B2.1 | 119,0–131,7 | 12,6 | 102 | 51,1 | 75,1 | pressed |
+| B3.1 | 169,6–253,7 | 84,1 | 678 | 45,4 | 19,7 | skipped |
+| B3.2 | 291,8–302,9 | 11,1 | 90 | 21,9 | 62,8 | pressed |
+| B4.1 | 353,1–375,3 | 22,2 | 180 | 33,2 | 29,3 | pressed |
+
+![Potwierdzenia i czas prób](img/p85gl_0010/completion.png)
+
+Do ostatniego potwierdzenia upłynęło **375,3 s**. Przed pierwszą próbą minęło 29,1 s, pięć przerw zajęło 201,2 s (53,6%), B3.1 zajęła 84,1 s, wszystkie próby zakończone potwierdzeniem 60,9 s. Przerwy obejmują powroty, Measure, uruchamianie procesów i oczekiwanie. Obecny zapis nie pozwala przypisać im osobnych czasów. Usunięcie samej B3.1 i przerwy przed B3.2 pozostawiłoby około 253 s przy pozostałych czasach bez zmian.
+
+[Wykres telemetrii](img/p85gl_0010/telemetry.png) · [Dane prób](img/p85gl_0010/attempts.csv) · [Podpisy angielskie i odtwarzanie](thesis_notes_en.md#hardware-run-0010)
+
+- B1.1 stanowi odniesienie dla płynności dojazdu. Krótka próba i mała surowa siła same w sobie nie dowodzą centralnego nacisku.
+- Na początku wszystkich prób maksymalna korekta Z w pierwszych 2 s wyniosła +29 do +32 mm. Już pierwszy status zawierał +19 mm. Powtarzalność uzasadnia badanie różnicy między `rl_look` i `rl_look_flip`, czasu obrazu i kinematyki. Nie wyznacza poprawki J5 ani stałego przesunięcia kamery.
+- Przy końcu B2.1 tracker podał zmianę (+12, −41, −4) mm. Kolejny Measure dał zmianę pozycji B0 o (+12, −38, −3) mm. To przesłanka ruchu względnego. Oba oszacowania korzystają z tej samej kamery, a zmiana yaw wpływa również na B0.
+- B3.1 zawiera 25 lokalnych minimów dystansu przy wyrazistości co najmniej 45 mm i odstępie co najmniej 6 próbek (SciPy `find_peaks(-distance_mm, prominence=45, distance=6)`). To miara oscylacji, nie liczba fizycznych kontaktów. W treningu ponowienie następowało po 400 krokach. Na sprzęcie operator zakończył tę próbę po 678 statusach. Między pomiarami przed B3.1 i B3.2 położenie B0 zmieniło się o około 3 mm.
+- Film B4.1 sugeruje docisk okolicą nadgarstka. Miejsce kontaktu jest częściowo zasłonięte. Zaliczyć potwierdzenie operatora, jakość kontaktu oznaczyć jako niezweryfikowaną. Nie wyliczać liczby czystych wciśnięć z samych komend.
+
 ## 7. Napotkane problemy techniczne i rozwiązania
 
 Ta sekcja dokumentuje problemy implementacyjne — materiał do rozdziału o implementacji.

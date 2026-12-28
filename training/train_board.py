@@ -112,10 +112,25 @@ class RobosuiteGymWrapper(gym.Env):
     def get_press_align_max_deg(self):
         return self._env.get_press_align_max_deg()
 
+    # Start-pose curriculum (docs 6.104).
+    def set_start_curriculum(self, amax, band, front, p0=0.0):
+        self._env.set_start_curriculum(amax, band, front, p0)
+        return self.get_start_curriculum()
+
+    def get_start_curriculum(self):
+        return self._env.get_start_curriculum()
+
     # Contact force that ends the episode (curriculum, docs 6.96), same rule.
     def set_force_stop(self, v):
         self._env.set_force_stop(v)
         return self.get_force_stop()
+
+    def set_rub_stop(self, v):
+        self._env.set_rub_stop(v)
+        return self.get_rub_stop()
+
+    def get_rub_stop(self):
+        return self._env.get_rub_stop()
 
     def get_force_stop(self):
         return self._env.get_force_stop()
@@ -243,6 +258,71 @@ class ActionRateCostCurriculum(BaseCallback):
         return True
 
 
+class LoopStats(BaseCallback):
+    """Logs the measure-loop statistics of finished episodes (loop_reset, docs 6.109)."""
+
+    def __init__(self, verbose=0):
+        super().__init__(verbose)
+        self.steps, self.retry = [], []
+
+    def _on_step(self) -> bool:
+        for info in self.locals.get("infos", []):
+            if info.get("episode") is not None and "btn_steps" in info:
+                self.steps += list(info["btn_steps"]); self.retry.append(info["loop_retry"])
+        return True
+
+    def _on_rollout_end(self) -> None:
+        if self.retry:
+            self.logger.record("loop/retry_per_ep", float(np.mean(self.retry)))
+        if self.steps:
+            self.logger.record("loop/btn_steps_median", float(np.median(self.steps)))
+            self.logger.record("loop/btn_steps_p90", float(np.percentile(self.steps, 90)))
+        self.steps, self.retry = [], []
+
+
+class RubStopCurriculum(BaseCallback):
+    """Linear tightening of the sideways-travel-in-contact stop (docs 6.108); logs rub_max and trips."""
+
+    def __init__(self, start, end, anneal_steps, origin=None, verbose=0):
+        super().__init__(verbose)
+        self.start, self.end, self.anneal_steps = float(start), float(end), int(anneal_steps)
+        self.origin = None if origin is None else int(origin)
+        self.t0, self.current, self.rub, self.trip = None, None, [], []
+
+    def _value(self):
+        frac = min(1.0, max(0.0, (self.num_timesteps - self.t0) / max(1, self.anneal_steps)))
+        return self.start + frac * (self.end - self.start)
+
+    def _apply(self, v):
+        self.training_env.env_method("set_rub_stop", float(v))
+        for g in self.training_env.env_method("get_rub_stop"):
+            if g is None or abs(float(g) - v) > 1e-9:
+                raise RuntimeError(f"rub-stop curriculum did NOT reach the env: set {v}, read back {g}")
+        self.current = float(v)
+
+    def _on_training_start(self) -> None:
+        self.t0 = self.origin if self.origin is not None else self.num_timesteps
+        self._apply(self._value())
+        print(f"[rub-stop curriculum] start: step {self.num_timesteps}, origin {self.t0}, "
+              f"stop {self.current * 1000:.0f} mm, target {self.end * 1000:.0f} mm")
+
+    def _on_step(self) -> bool:
+        for info in self.locals.get("infos", []):
+            if info.get("episode") is not None:
+                self.rub.append(info["rub_max"]); self.trip.append(float(info["rub_trip"]))
+        return True
+
+    def _on_rollout_end(self) -> None:
+        v = self._value()
+        if abs(v - self.current) > 1e-12:
+            self._apply(v)
+        self.logger.record("curriculum/rub_stop_mm", v * 1000)
+        if self.rub:
+            self.logger.record("curriculum/rub_max_median_mm", float(np.median(self.rub)) * 1000)
+            self.logger.record("curriculum/rub_trip_rate", float(np.mean(self.trip)))
+            self.rub, self.trip = [], []
+
+
 class PressAlignCurriculum(BaseCallback):
     """Linear tightening of the straight-press threshold (docs 6.87): P85B pressed corner caps
     at 48-64 deg; a threshold that starts above that keeps its presses valid, then narrows."""
@@ -343,10 +423,12 @@ class PressAlignAdaptive(BaseCallback):
 
 class ForceStopAdaptive(BaseCallback):
     """Contact force that ends an episode as a failure (docs 6.96): lowered by `step` [N] after `window`
-    episodes with success rate >= `advance`, raised below `back_off`. State in `state_path` for --resume."""
+    episodes with success rate >= `advance`, raised below `back_off`. State in `state_path` for --resume.
+    While `hold()` is true the limit is not lowered (loose force first, docs 6.106)."""
 
-    def __init__(self, start, end, step, window, advance, back_off, state_path, verbose=0):
+    def __init__(self, start, end, step, window, advance, back_off, state_path, hold=None, verbose=0):
         super().__init__(verbose)
+        self.hold = hold
         self.start, self.end, self.step = float(start), float(end), float(step)
         self.window, self.advance, self.back_off = int(window), float(advance), float(back_off)
         self.state_path, self.current, self.ok, self.peak, self.trip = state_path, None, [], [], []
@@ -381,11 +463,12 @@ class ForceStopAdaptive(BaseCallback):
             self.logger.record("curriculum/force_success", rate)
             self.logger.record("curriculum/force_peak_median", float(np.median(self.peak)))
             self.logger.record("curriculum/force_trip_rate", float(np.mean(self.trip)))
-            if rate >= self.advance:
+            held = self.hold is not None and self.hold()
+            if rate >= self.advance and not held:
                 v = max(self.end, v - self.step)
             elif rate < self.back_off:
                 v = min(self.start, v + self.step)
-            print(f"[force-stop adaptive] step {self.num_timesteps}: success {rate:.2f}, trips {np.mean(self.trip):.2f}, "
+            print(f"[force-stop adaptive]{' (held)' if held else ''} step {self.num_timesteps}: success {rate:.2f}, trips {np.mean(self.trip):.2f}, "
                   f"peak median {np.median(self.peak):.0f} N, limit {self.current:.0f} -> {v:.0f} N", flush=True)
             self.ok, self.peak, self.trip = [], [], []
             if v != self.current:
@@ -394,6 +477,71 @@ class ForceStopAdaptive(BaseCallback):
 
     def _on_rollout_end(self) -> None:
         self.logger.record("curriculum/force_stop", float(self.current))
+
+
+class StartPoseAdaptive(BaseCallback):
+    """Start pose moves from init_qpos to init_qpos_to (docs 6.104). alpha_max rises by `step` after `window`
+    frontier episodes (alpha within `step` below alpha_max) with success >= `advance`, falls below `back_off`.
+    A share `front` of episodes starts on the frontier, the rest anywhere in [0, alpha_max]. State in
+    `state_path` for --resume."""
+
+    def __init__(self, step, window, advance, back_off, front, state_path, fine_from=1.0, fine_step=None, p0=0.0,
+                 verbose=0):
+        super().__init__(verbose)
+        self.step0, self.window, self.advance, self.back_off = float(step), int(window), float(advance), float(back_off)
+        self.fine_from, self.fine_step, self.p0 = float(fine_from), float(fine_step or step), float(p0)
+        self.front, self.state_path, self.current, self.ok, self.all_ok = float(front), state_path, None, [], []
+
+    @property
+    def step(self):
+        """Smaller steps near rl_look: P85H stalled 8M steps on the 0.9 -> 1.0 jump."""
+        return self.fine_step if self.current is not None and self.current >= self.fine_from - 1e-9 else self.step0
+
+    def _apply(self, v):
+        self.current = float(v)
+        self.training_env.env_method("set_start_curriculum", float(v), self.step, self.front, self.p0)
+        for g in self.training_env.env_method("get_start_curriculum"):
+            if abs(float(g[0]) - v) > 1e-9:
+                raise RuntimeError(f"start curriculum did NOT reach the env: set {v}, read back {g}")
+        self.current = float(v)
+        os.makedirs(os.path.dirname(self.state_path), exist_ok=True)
+        with open(self.state_path, "w") as f:
+            json.dump({"start_amax": self.current, "step": int(self.num_timesteps)}, f)
+
+    def _on_training_start(self) -> None:
+        v = 0.0
+        if os.path.exists(self.state_path):
+            with open(self.state_path) as f:
+                v = float(json.load(f)["start_amax"])
+        self._apply(v)
+        print(f"[start curriculum] step {self.num_timesteps}: alpha_max {v:.2f}, step {self.step0} "
+              f"({self.fine_step} from {self.fine_from}), window {self.window}, advance >= {self.advance}, "
+              f"frontier share {self.front}, alpha = 0 share {self.p0}")
+
+    def _on_step(self) -> bool:
+        for info in self.locals.get("infos", []):
+            if info.get("episode") is not None:
+                self.all_ok.append(float(info["is_success"]))
+                a = info.get("start_alpha", 0.0)
+                if a > 0.0 and a >= self.current - self.step - 1e-9:
+                    self.ok.append(float(info["is_success"]))
+        if len(self.ok) >= self.window:
+            rate, v = float(np.mean(self.ok)), self.current
+            self.logger.record("curriculum/start_front_success", rate)
+            self.logger.record("curriculum/start_all_success", float(np.mean(self.all_ok)))
+            if rate >= self.advance:
+                v = min(1.0, round(v + self.step, 6))
+            elif rate < self.back_off:
+                v = max(0.0, round(v - (self.fine_step if v > self.fine_from + 1e-9 else self.step0), 6))
+            print(f"[start curriculum] step {self.num_timesteps}: frontier success {rate:.2f} "
+                  f"(all {np.mean(self.all_ok):.2f}), alpha_max {self.current:.2f} -> {v:.2f}", flush=True)
+            self.ok, self.all_ok = [], []
+            if v != self.current:
+                self._apply(v)
+        return True
+
+    def _on_rollout_end(self) -> None:
+        self.logger.record("curriculum/start_amax", float(self.current))
 
 
 class EstopForceCurriculum(BaseCallback):
@@ -518,6 +666,7 @@ def env_kwargs_from_cfg(cfg):
         # Spot body obstacle + contact penalty (docs 6.41) - changes the task vs runs 6.1-6.41.
         # Start pose: 6 angles or missing = default (docs 6.42).
         init_qpos=cfg.get("init_qpos"),
+        init_qpos_to=cfg.get("init_qpos_to"),
         # Approach-speed penalty (docs 6.45); variant A acceleration demand penalty (6.46).
         obs_acc_saturation=cfg.get("obs_acc_saturation", False),
         acc_demand_cost=cfg.get("acc_demand_cost", 0.0),
@@ -542,7 +691,10 @@ def env_kwargs_from_cfg(cfg):
         force_guard=cfg.get("force_guard"),
         slow_zone=cfg.get("slow_zone"),
         board_slip=cfg.get("board_slip"),
+        board_rot_noise=cfg.get("board_rot_noise"),
         force_trip_cost=cfg.get("force_trip_cost", 25.0),
+        force_cost=cfg.get("force_cost"),
+        rub_guard=cfg.get("rub_guard"), loop_reset=cfg.get("loop_reset"),
         finger_misuse_cost=cfg.get("finger_misuse_cost", 0.0),
         contact_speed_cost=cfg.get("contact_speed_cost", 0.0),
         dense_align_coef=cfg.get("dense_align_coef", 0.05),
@@ -677,11 +829,23 @@ def main():
             cfg["button_estop_profile_start"], cfg["button_estop_profile"],
             cfg.get("button_estop_anneal_steps", 1_000_000),
             origin=cfg.get("button_estop_anneal_origin")))
+    start_cb = None
+    if cfg.get("start_curriculum") is not None:
+        a = cfg["start_curriculum"]
+        if cfg.get("init_qpos_to") is None:
+            raise ValueError("start_curriculum requires init_qpos_to")
+        start_cb = StartPoseAdaptive(
+            a.get("step", 0.1), a.get("window", 100), a.get("advance", 0.6), a.get("back_off", 0.2),
+            a.get("front", 0.5), os.path.join(log_dir, "checkpoints", "start_curriculum_state.json"),
+            fine_from=a.get("fine_from", 1.0), fine_step=a.get("fine_step"), p0=a.get("p0", 0.0))
+        callbacks.append(start_cb)
     if cfg.get("force_stop_adaptive") is not None:
         a = cfg["force_stop_adaptive"]
         callbacks.append(ForceStopAdaptive(
             a["start"], cfg["force_guard"]["stop"], a["step"], a["window"], a["advance"], a["back_off"],
-            os.path.join(log_dir, "checkpoints", "force_stop_state.json")))
+            os.path.join(log_dir, "checkpoints", "force_stop_state.json"),
+            hold=(lambda: start_cb.current is None or start_cb.current < 1.0)
+            if a.get("after_start_curriculum") and start_cb is not None else None))
     if cfg.get("press_align_adaptive") is not None:
         a = cfg["press_align_adaptive"]
         if cfg.get("press_align_max_deg") is None:
@@ -702,6 +866,14 @@ def main():
             cfg["action_rate_cost_start"], cfg["action_rate_cost"],
             cfg.get("action_rate_anneal_steps", 2_000_000),
             origin=cfg.get("action_rate_anneal_origin")))
+    if cfg.get("rub_stop_start") is not None:
+        if cfg.get("rub_guard") is None:
+            raise ValueError("rub_stop_start requires rub_guard")
+        callbacks.append(RubStopCurriculum(
+            cfg["rub_stop_start"], cfg["rub_guard"]["stop"],
+            cfg.get("rub_stop_anneal_steps", 4_000_000), origin=cfg.get("rub_stop_anneal_origin")))
+    if cfg.get("loop_reset") is not None:
+        callbacks.append(LoopStats())
     callbacks += [
         CheckpointCallback(
             save_freq=max(ckpt_freq // n_envs, 1),

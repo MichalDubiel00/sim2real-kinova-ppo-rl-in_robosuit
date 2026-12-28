@@ -154,7 +154,136 @@ python training/verify_obs_core.py --episodes 3
 `--timesteps` on resume means additional steps. Any evaluation must use the same scene flags
 as training; a model loads without error in a different scene and only scores low.
 
-## Running on the robot
+## Lab runbook (ALeRT lab, lab driver `kortex_ros2_python`, supervisor GUI)
+
+Current hardware model: **P85GL** (`models/arm_p85gl.zip`), scene **`p85gl`**, start pose
+`rl_look_flip`, lying Spot (docs 6.109). Per-session checklists: `docs/CHECKLISTA_*.md`.
+The section after this one (`ros2_kortex`) is the older Webots-era path.
+
+**Machines.** Laptop: bridge, GUI, measurement (conda + system ROS Humble). max1 (PC on Spot,
+`ssh max1` = `max1@192.168.50.10`): lab driver, zenoh router, wrench publisher, bags.
+Arm: `192.168.50.9`. Wi-Fi **ALeRT-4G** (not `Robolab`). Laptop ROS via zenoh client
+(`~/.bashrc`):
+
+```bash
+export RMW_IMPLEMENTATION=rmw_zenoh_cpp
+export ZENOH_CONFIG_OVERRIDE='mode="client";connect/endpoints=["tcp/192.168.50.10:7447"]'
+ping -c1 192.168.50.10 && ping -c1 192.168.50.9
+```
+
+**Never** run `mock_labpy.py` / `dummy_run.sh` on this RMW: the mock publishes the arm's topics.
+They use `rmw_fastrtps_cpp` + `ROS_LOCALHOST_ONLY=1` themselves.
+
+### 1. max1: arm stack (if `ros2 topic list` is empty)
+
+Normally started from the Steam Deck. By hand, in your own tmux session (in a foreign tmux window
+never press Ctrl+C, leave with `Ctrl+b d`):
+
+```bash
+ssh max1
+tmux new -s rl_arm          # or: tmux attach -t rl_arm
+ros2 launch kortex_ros2_python manipulator_launch.py
+# second window (Ctrl+b c): the Kinova Vision camera node (kinova_vision), as started by the lab
+```
+
+**Spot driver OFF** during runs: with it the arm's `/joint_states` stop for ~3 s
+(`docs/PROBLEM_spot_driver_joint_states.md`). **Steam Deck locked.**
+
+### 2. max1: force feedback (required: the bridge's force limit needs it)
+
+```bash
+# copy once from the laptop: scp ros2_bridge/tools/kortex_wrench_pub.py ros2_bridge/tools/kortex_poses.py max1:~/
+export PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python
+python3 ~/kortex_wrench_pub.py --ip 192.168.50.9 --rate 40     # own tmux window, keep running
+```
+
+### 3. Saved poses in the arm (once; `kortex_poses.py` on max1)
+
+```bash
+export PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python
+python3 ~/kortex_poses.py list                       # saved actions
+python3 ~/kortex_poses.py read                       # joint angles now
+python3 ~/kortex_poses.py save rl_look_flip 0 328.1 216.7 180 348.5 270   # saves, no motion
+python3 ~/kortex_poses.py goto-angles 0 328.1 216.7 180 348.5 270 --speed 10   # slow first move, asks 'yes'
+```
+
+The GUI calls actions by name; needed: `nuc`, `rl_look`, `Home`, `rl_via`, `rl_start`,
+`rl_look_flip` (angles in `ros2_bridge/robots/labpy.py`, `POSES_DEG`). Allowed moves:
+`nuc - rl_look - Home - rl_via - rl_start` one leg at a time, `nuc <-> Home`,
+`rl_look <-> rl_look_flip`.
+
+### 4. Laptop: checks before a run
+
+```bash
+source /opt/ros/humble/setup.bash
+ros2 topic list | grep -E "joint_states|twist_controller|goto_position|kinova_color|kinova_tool_wrench"
+ros2 topic hz /joint_states --window 500        # steady ~1000 Hz; drops to ~30 = Spot driver on
+ros2 topic hz /kinova_color/compressed          # ~15 Hz (camera tracking)
+ros2 topic hz /kinova_tool_wrench               # ~40 Hz (step 2)
+ros2 topic hz /twist_controller/commands        # with the bridge off: nothing (Deck locked)
+ros2 topic echo /joint_states --once            # angles in rad
+```
+
+| topic | type | from | use |
+|---|---|---|---|
+| `/joint_states` | JointState | lab driver | arm state (1 kHz) |
+| `/twist_controller/commands` | TwistStamped | bridge | tool twist, driver scales x0.5, dead band 0.05, stop after 0.2 s |
+| `/goto_position`, `/goto_position/result` | String, Bool | GUI | run a saved action by name |
+| `/kinova_color`, `/kinova_color/compressed`, `/kinova_color_camera_info` | Image, CompressedImage, CameraInfo | camera | Measure (caps), `--track` |
+| `/kinova_tool_wrench`, `/kinova_joint_torques` | WrenchStamped, JointState | `kortex_wrench_pub` | force limit, contact analysis |
+| `/rl_supervisor/status`, `/rl_supervisor/cmd` | String | bridge / GUI | run state, operator keys |
+
+### 5. max1: bag (new name for every run; stop with Ctrl+C before copying)
+
+```bash
+mkdir -p ~/bags
+ros2 bag record -o ~/bags/$(date +%F_%H%M)_p85gl /joint_states /twist_controller/commands \
+  /kinova_tool_wrench /kinova_joint_torques /rl_supervisor/status /rl_supervisor/cmd /kinova_color/compressed
+# no metadata.yaml after an unclean stop:
+ros2 bag reindex ~/bags/<dir>
+# laptop, afterwards (the laptop disk is nearly full: copy only what is needed):
+scp -r max1@192.168.50.10:~/bags/$(date +%F)_* logs/hw/$(date +%F)/
+```
+
+### 6. Laptop: supervisor GUI (runs the bridge and Measure itself)
+
+```bash
+cd ~/Batchelor/sim2real-kinova-ppo-rl-in_robosuite
+source /opt/ros/humble/setup.bash
+/usr/bin/python3 ros2_bridge/tools/supervisor_gui.py      # system Python; the bridge runs in conda
+```
+
+Settings: scene `p85gl` (loop pose switches to `rl_look_flip`), `target wall 0.02`,
+`pressed wall 0.04`, `force limit 50`, `--track` ON, keep the full measured board orientation, sequence `0,1,2,3,4`,
+csv `logs/hw/<date>/gl1.csv` (the GUI appends `_b0`, `_b1`, ...).
+
+1. Arm at `rl_look`; first with `--no-send` and **Loop**: rl_look → Measure → rl_look_flip → bridge.
+   The log must show `|q - start| max` below 2 deg, `[track] camera tracking on`,
+   `[force] limit on: 28-50 N ...`. (`q1` 6.28 in the raw line is fine: unwrapped before the policy.)
+2. Untick `--no-send`, **Loop** with `0` first, then the rest.
+3. Keys: **Space** = latched, **R** = retry the same button after a new Measure (~50 s without
+   a latch), **N** = skip, **Esc** = stop (not an emergency stop; does not stop a running goto).
+4. Interrupted loop: latched caps (checked by hand) go into `latched`, then Loop again.
+
+STOP (Esc / E-stop): arm pushes the housing and Spot moves; gripper slides on a cap > 5 s;
+`trk` jumps > 3 cm with nothing moving; image lag > 0.5 s.
+
+### 7. Bridge without the GUI (same arguments the GUI uses)
+
+```bash
+PY=~/miniconda3/envs/robosuite/bin/python
+$PY ros2_bridge/bridge_node.py --scene p85gl --backend labpy --board <x,y,z from Measure> --sequence 0 --operator-topic \
+  --target-wall 0.02 --pressed-wall 0.04 --force-limit 50 --track --steps 2400 --no-send \
+  --log-csv logs/hw/$(date +%F)/manual.csv
+```
+
+### 8. Rehearsal without the arm (laptop only, isolated RMW)
+
+```bash
+bash ros2_bridge/tools/dummy_run.sh test1 p85gl     # mock driver + bridge, 5 buttons, logs in logs/dummy/
+```
+
+## Running on the robot (ros2_kortex, Webots-era path)
 
 Three terminals with `source /opt/ros/humble/setup.bash`. Commands below use
 `PY=~/miniconda3/envs/robosuite/bin/python`; outputs go to `logs/hw/` (`mkdir -p logs/hw` first).

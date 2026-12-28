@@ -1,0 +1,32 @@
+# Additional PPO steps. Each stage inherits the preceding changes.
+original_probability: 0.20
+height_jitter_m: 0.005
+stages:
+  A:
+    steps: 6000000
+    learning_rate: 0.00003
+  B:
+    steps: 16000000
+    learning_rate: 0.00002
+    contact:
+      finger_share: 4.0
+      centre: 2.0
+      alignment: 1.0
+      support_per_step: 0.10
+      lateral_per_cm: 0.20
+  C:
+    steps: 12000000
+    learning_rate: 0.000015
+    stagnation:
+      grace_steps: 40
+      progress_m: 0.005
+      excursion_m: 0.045
+      idle_per_step: 0.01
+      excursion_cost: 0.30
+  D:
+    steps: 16000000
+    learning_rate: 0.00001
+    disturbances:
+      probability: 0.25
+      max_return_shift_m: 0.04
+      max_bias_m: 0.035

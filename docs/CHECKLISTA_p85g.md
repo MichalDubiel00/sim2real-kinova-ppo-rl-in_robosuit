@@ -53,6 +53,24 @@ Nowe w porównaniu z P85F:
 - [ ] Zapisać: nazwę baga, nazwę csv, które przyciski się zatrzasnęły, czy Spot się ruszył
 - [ ] Wynik serii podajemy jako liczbę wciśnięć na 15 (5 biegów × `0,1,2`), także słaby
 
+**Pętla: Measure przed każdym przyciskiem (lab 11.12, główny tryb)**
+
+W symulacji (P85G, n=100, horyzont 2000, env P85G, Spot leżący, ogranicznik 50 N) pętla z `rl_start` dała 94/100, a bieg ciągły 77/100. Zatrzymań siłą było 6 wobec 21, mediana szczytu siły 25 N wobec 51 N (docs 6.104).
+- [ ] GUI: `force limit 50`, `--track` zaznaczone, pod przyciskiem Auto start wybrać pozę **`rl_start`**
+- [ ] **NIE wyłączać `--track`** (lab 11.12: btn0 4/4 ze śledzeniem, 1/4 bez, docs 6.105)
+- [ ] Przerwany bieg: zatrzaśnięte przyciski (sprawdzone ręką) wpisać w pole `latched`, potem Loop
+- [ ] Tablica przykręcona na sztywno: przy narożnych przesuwała się o 4–6 cm
+- [ ] Bag zatrzymać (Ctrl+C) przed kopiowaniem; bez `metadata.yaml`: `ros2 bag reindex <katalog>`
+- [ ] Ramię w **`rl_look`**, sequence `0,1,2,3,4`, csv `logs/hw/2026-12-11/p1.csv` (GUI dopisze `_b0`, `_b1`, ...)
+- [ ] Najpierw na sucho, z `--no-send`: **Loop** przechodzi rl_look → Measure → Home → rl_via → rl_start, a most startuje z `--sequence 0`
+- [ ] Bieg: **Loop**. Na każdy przycisk: Measure → dojazd → most z jednym celem → **Spacja** po zatrzasku (lub **N**) → cofnięcie o 10 cm → rl_start → rl_via → Home → rl_look → następny
+- [ ] Ruchy między przyciskami idą **bez pytań**. E-stop cały czas w ręce, Esc przerywa pętlę (trwającego goto nie przerywa: wtedy E-stop)
+- [ ] Pierwszy powrót po cofnięciu to ruch w stawach prosto do rl_start. Przy pierwszym przycisku obserwować go z ręką na E-stopie
+- [ ] Measure czerwone (placement NOT OK) albo nieudane → pętla staje. Poprawić Spota, ręcznie dojechać do rl_look i puścić Loop z pozostałymi przyciskami w sequence
+- [ ] Zapis: które przyciski się zatrzasnęły, ile trwał cały bieg, czy Spot się ruszył
+
+`rl_s` (poza pośrednia, krótsza droga) w symulacji wypadła słabo (pętla 49/100) i nie jest zapisana w ramieniu. Nie używać.
+
 **Porównanie (jeśli starczy czasu):** 2–3 biegi P85G z odznaczonym `--track`, na tych samych zasadach, csv `g_notrack1.csv`, ... Pozwala oddzielić efekt śledzenia od efektu modelu.
 
 Wolna strefa i ściana na wciśniętych przyciskach działają z konfiguracji sceny p85g i pola w GUI. Śledzenie sprawdzono offline i przez `ros2 bag play` na bagu z 4.12. Na ramieniu jeszcze nie jechało.
