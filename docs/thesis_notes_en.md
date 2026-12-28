@@ -1,10 +1,10 @@
 # Thesis notes (EN): RL button pressing with a Kinova Gen3 6DOF on Spot, sim2real
 
 Condensed English companion to `docs/project_documentation_pl.md` (the full Polish lab
-journal, ~7400 lines). This file keeps what a thesis needs: the problem, the design,
+journal). This file keeps what a thesis needs: the problem, the design,
 results with their exact conditions, negative results, lessons and open issues.
 Section references like *(PL 6.25)* point to the journal for raw tables and logs.
-State as of 2026-10-19.
+Updated 28 December 2026.
 
 **Reporting rule used throughout.** Every success rate is given with its horizon (h, in
 control steps at 20 Hz; h = 2000 is 100 s) and its environment version (E-A ... E-H,
@@ -725,6 +725,49 @@ source /opt/ros/humble/setup.bash
 ```
 
 Set `BAG_DB3` to the file path and use a unique `RUN_ID` for each sequence. Archive the [attempt table](img/p85gl_0010/attempts.csv), [completion PDF](img/p85gl_0010/completion.pdf) and [telemetry PDF](img/p85gl_0010/telemetry.pdf). For later comparisons, report completed sequences over all started sequences, first-attempt completions per target, retries, elapsed time and contact quality. Annotate contact as fingertip, other or unclear from video and report unclear cases separately. Keep simulation and hardware denominators separate.
+
+### FLIP training, contact quality and the P85GL control (PL 6.111–6.113, 28 December 2026)
+
+On 22 December the operator confirmed five different targets in six attempts with P85GL on Spot (run 0010). Four targets latched on the first attempt. The last confirmation came 375.3 s after the start of the recording. This is a single hardware sequence.
+
+**Training.** The A–D runs successively introduced height-specific starts, contact costs, a stagnation penalty and larger disturbances. E0 and E1 both started from C and added 4,014,080 PPO steps each. E0 controlled for further training. E1 penalised loading outside the fingertip and pad. E2 continued from E1 for 6,012,928 steps with additional angle and offset costs. Mean success across periodic evaluations was 91.75%, 92.25% and 92.33% for E0, E1 and E2 respectively. Each evaluation comprised 20 episodes every 200,000 steps. The changed reward function limits comparison of raw returns across stages.
+
+[TensorBoard A–D](img/flip_ef/tb_abcd.pdf) · [TensorBoard E0–E2](img/flip_ef/tb_e.pdf) · [Exported scalars](img/flip_ef/tensorboard.csv)
+
+**Held-out simulation.** The five policies shared initial layouts and target order within each series. Each ran 300 random-order and 150 fixed-order episodes, equally split across 20, 40 and 62 cm base heights. The FLIP evaluation used 2,000 steps at 124 ms per step, zero action delay, an 80 N stop and a simulated return between buttons. The precision criterion requires an impulse-weighted radial offset ≤10 mm and more than half of the axial impulse from the fingertip and pad combined, measured up to the first physical latch. Angle is secondary given the manual latch observations in PL 6.91 and 6.99.
+
+| Policy | Random 5/5 | Fixed 5/5 | Precise presses, fixed | Precise B3, fixed |
+|---|---:|---:|---:|---:|
+| C | 269/300 | 137/150 | 41/726 | 0/144 |
+| D | 265/300 | 141/150 | 43/725 | 0/142 |
+| E0 | 263/300 | 133/150 | 39/719 | 1/141 |
+| E1 | 266/300 | 140/150 | 49/724 | 2/143 |
+| E2 | 268/300 | 144/150 | 51/738 | 0/146 |
+
+Across both series, 668 of 10,565 credited fresh presses met both criteria, including only 8 of 2,087 on B3. No episode met both criteria on all five targets. E2 completed 96% of the fixed-order sequences, yet its median B3 offset was 21.09 mm on a 22 mm radius cap. [Per-button figure](img/flip_ef/contact_fixed.pdf) · [Counts](img/flip_ef/contacts.csv)
+
+**ROS 2 mock.** P85GL completed 0/2 runs at each height when five confirmed retreats were required. At 20 cm it once latched all five but confirmed only four retreats. Changes to stop handling increased confirmed retreats from 8 of 13 latches to 15 of 21, with 0/6 complete runs in each series. With the mock servo integral term disabled, all ten initiated retreats were confirmed across three further runs. Force stops on B3 or B4 still ended all three runs. These small samples cannot establish hardware suitability or isolate a policy effect.
+
+**F10 pilot.** A single 16,384-step rollout from C used a hard precision gate and removed angle rewards. The gate accepted 15 of 343 fresh latches, none on B3. There was no separate checkpoint evaluation. A proposed follow-up is to tighten the radius from 20 to 15 to 10 mm while checking B3 contact geometry. A replay check took 205 steps on the training PC and 312 on the laptop even with the original code. Keep the two machines' results separate. P85GL remains the hardware reference. [Detailed controls and limitations](FLIP_F_kontrola_20261228.md)
+
+### Unconstrained gripper linkage in simulation (PL 6.114, 28 December 2026)
+
+**Observation.** The median off-axis offset of the cap load stayed near 20 mm for every approach angle: 19.8 mm below 15°, 20.9 mm at 60–90°. The correlation with angle was 0.12, over 10,565 credited presses.
+
+**Cause.** robosuite's `Robotiq85Gripper` has no four-bar linkage constraints. Only two joints are actuated, and the inner knuckle and inner finger joints are free. When force-closed, the drive reaches about 0.41 of 0.8 rad and the fingers fold asymmetrically, differently in every episode. Over 30 fixed-order E2 episodes, the left fingertip sat 12.8 ± 10.4 mm lateral and −17.4 ± 12.3 mm axial from the grip site, with a lateral range of −5 to +43 mm. Contacts landed on the cap rim (21–22 mm on a 22 mm cap). The grip site was a median 26 mm (E2) and 36 mm (P85GL) off the cap axis at contact.
+
+**Hardware.** In bag `2026-12-23_0010_p85gl` the gripper `finger_joint` read 0.78952 rad throughout 394 s, including tool forces up to 75.1 N. The other gripper joints are exact mimic copies, so the bag shows a non-yielding drive but cannot show passive finger deflection. At confirmation the bridge reported grip-site-to-target distances of 27, 37, 72, 35 and 76 mm for B0–B4. The presses were therefore made with finger sides and the gripper body, and B4 with the wrist region according to video. This matches the simulated behaviour.
+
+**Kinematic lock.** An experimental option `gripper_lock_q` holds the gripper joints at the 2F-85 mimic pose every physics step. At q = 0.8 the pad gap is 0.9 mm and the fingertips sit ±3.9 mm off the axis, matching the measured 0.7895 rad. Without retraining, fixed-order latches over 30 episodes were:
+
+| Policy | Unlocked | Locked | Hardware (22 Dec) |
+|---|---:|---:|---:|
+| E2 | 147/150 | 26/150 | — |
+| P85GL | 142/150 | 15/150 | 5/5 targets, 6 attempts |
+
+Locked episodes ended after 19–29 steps on the first target at 90–297 N, whereas the same P85GL peaked at 62–75 N on hardware. The free finger joints acted as a spring. A rigid lock is harsher than the real system, whose compliance comes from Kortex admittance, the board and Spot.
+
+**Implication.** The policies learned to press with any part of the gripper, and hardware shows the same behaviour. The radius criterion is unreachable until the simulated fingers match the lab. Next step: a compliant closed gripper (spring and damper about q = 0.8), tuned so that P85GL reproduces hardware-like force peaks, before any precision fine-tuning. Scripts and results: `experiments/gripper_lock_20261228/`.
 
 ## 9. Negative results worth reporting
 

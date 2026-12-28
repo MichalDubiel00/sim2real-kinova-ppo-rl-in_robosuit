@@ -1,0 +1,122 @@
+diff --git a/training/flip_env.py b/training/flip_env.py
+--- a/training/flip_env.py
++++ b/training/flip_env.py
+@@ -145,6 +145,15 @@
+         else:
+             self.previous = None
+ 
++    def _finger_on_cap(self, i):
++        if self.exp.get('radius_mm') is None:
++            return super()._finger_on_cap(i)
++        # Freeze the decision at the first latch. Later touches cannot repair it.
++        s = self.metrics
++        return bool(i == self._target_btn() and s and s['fresh_latch']
++                    and s['tip_pad_share'] > .5
++                    and s['latch_radius_mm'] <= self.exp['radius_mm'])
++
+     def reward(self, action=None):
+         t = self._target_btn()
+         s = self.metrics
+@@ -181,7 +190,11 @@
+             cost += g['idle_per_step'] * idle + g['excursion_cost'] * excursion
+         value = super().reward(action)
+         pressed = bool(self._pressed[t])
+-        if pressed or self._loop_k + 1 >= self.loop_reset['btn_steps'] or self._force_trip or self.timestep >= self.horizon:
++        self.rejected = bool(self.exp.get('radius_mm') is not None
++                             and self._btn_latched[t] and not pressed)
++        if self.exp.get('radius_mm') is not None:
++            s['rejected'] = self.rejected
++        if self.rejected or pressed or self._loop_k + 1 >= self.loop_reset['btn_steps'] or self._force_trip or self.timestep >= self.horizon:
+             impulse = s['cap_ns']
+             share = s['finger_ns']/impulse if impulse else 0.
+             radial = 1000*s['radial_m_ns']/impulse if impulse else None
+@@ -199,6 +212,10 @@
+ 
+     def _post_action(self, action):
+         reward, done, info = super()._post_action(action)
++        # A latched button cannot physically be pressed a second time.
++        if self.rejected:
++            done = True
++            info['contact_rejected'] = True
+         if done:
+             info['attempts'] = self.attempts
+         return reward, done, info
+diff --git a/training/flip_train.py b/training/flip_train.py
+--- a/training/flip_train.py
++++ b/training/flip_train.py
+@@ -61,6 +61,13 @@
+         cfg = settings('C')
+         cfg.update(total_timesteps=spec['steps'], learning_rate=spec['learning_rate'])
+         cfg['experiment']['precision'] = spec['precision']
++        if 'radius_mm' in spec:
++            if not 0 < spec['radius_mm'] <= 22 or spec['precision']:
++                raise ValueError('Expected radius in (0, 22] mm and no E penalty')
++            cfg.update(finger_press_gate=True, dense_align_coef=0., approach_dir_k=0.,
++                       press_align_max_deg=None)
++            cfg['experiment']['radius_mm'] = spec['radius_mm']
++            cfg['experiment']['contact']['alignment'] = 0.
+         cfg['parent_sha256'] = hashlib.sha256(parent.read_bytes()).hexdigest()
+         if spec['parent'] == 'C' and cfg['parent_sha256'] != experiment['parent_sha256']:
+             raise RuntimeError('Unexpected C checkpoint')
+diff --git a/training/flip_f.py b/training/flip_f.py
+new file mode 100644
+--- /dev/null
++++ b/training/flip_f.py
+@@ -0,0 +1,9 @@
++"""One PPO rollout to exercise the strict contact gate, starting from C."""
++from training.flip_train import main
++from training.flip_e import plan
++
++
++if __name__ == '__main__':
++    main(dict(parent_sha256=plan()['parent_sha256'], stages={
++        'F10': dict(parent='C', steps=16384, learning_rate=0.000015,
++                    radius_mm=10., precision={})}))
+diff --git a/training/test_flip_f.py b/training/test_flip_f.py
+new file mode 100644
+--- /dev/null
++++ b/training/test_flip_f.py
+@@ -0,0 +1,43 @@
++"""Regression cases for the training-only gate and original E scoring."""
++import unittest
++from unittest.mock import patch
++
++from training.test_flip_abcd import Stages
++from training.flip_env import base
++
++
++class GateTest(unittest.TestCase):
++    def test_radius_and_impulse(self):
++        e = Stages().fixture('C')
++        e.exp.update(radius_mm=10.)
++        for fresh, radius, share, accepted in [
++            (True, 10., .5001, True), (True, 10.01, 1., False),
++            (True, 0., .5, False), (False, None, 1., False),
++            (True, 8., 0., False), (True, 0., 1., True)
++        ]:
++            e.metrics.update(fresh_latch=fresh, latch_radius_mm=radius, tip_pad_share=share)
++            self.assertEqual(e._finger_on_cap(0), accepted)
++            self.assertFalse(e._finger_on_cap(1))
++
++    def test_previous_stages_use_original_gate(self):
++        e = Stages().fixture('C')
++        with patch.object(base.ButtonBoardEnv, '_finger_on_cap', return_value=True) as original:
++            self.assertTrue(e._finger_on_cap(0))
++            original.assert_called_once_with(0)
++
++    def test_rejection_ends_attempt_without_success_or_trip(self):
++        e = Stages().fixture('C')
++        e.exp.update(radius_mm=10.)
++        e._btn_latched = [True] + [False]*4
++        with patch.object(base.ButtonBoardEnv, 'reward', return_value=0.):
++            e.reward()
++        with patch.object(base.ButtonBoardEnv, '_post_action',
++                          return_value=(0., False, dict(is_success=False, force_trip=False))):
++            _, done, info = e._post_action(None)
++        self.assertTrue(done and info['contact_rejected'])
++        self.assertFalse(info['is_success'] or info['force_trip'])
++        self.assertTrue(info['attempts'][0]['rejected'])
++
++
++if __name__ == '__main__':
++    unittest.main()

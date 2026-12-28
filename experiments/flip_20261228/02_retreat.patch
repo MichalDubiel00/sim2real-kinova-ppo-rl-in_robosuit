@@ -1,0 +1,182 @@
+diff --git a/ros2_bridge/bridge_node.py b/ros2_bridge/bridge_node.py
+--- a/ros2_bridge/bridge_node.py
++++ b/ros2_bridge/bridge_node.py
+@@ -120,13 +120,20 @@
+ def retreat(node, core, board_R, unw, period, dist, speed=0.1):
+     """Back away from the board along its normal (base frame) by `dist` [m]."""
+     v = -np.asarray(board_R, dtype=np.float64)[:, 0] * speed
+-    t_end = time.time() + dist / speed
++    t_end = time.monotonic() + dist / speed
+     print(f"[retreat] {100 * dist:.0f} cm away from the board")
+-    while time.time() < t_end:
+-        rclpy.spin_once(node, timeout_sec=0.0)
+-        node.output(v, np.zeros(3), unw(node.q))
+-        node.spin_for(period)
+-    node.send_zero()
++    try:
++        while time.monotonic() < t_end:
++            rclpy.spin_once(node, timeout_sec=0.0)
++            if getattr(node, "fault", None):
++                break
++            if node.js_stamp is None or (time.time() - node.js_stamp)*1000 > MAX_JS_AGE_MS:
++                node.fault = "stale joints during retreat"
++                break
++            node.output(v, np.zeros(3), unw(node.q))
++            node.spin_for(min(period, max(0., t_end - time.monotonic())))
++    finally:
++        node.send_zero()
+ 
+ 
+ def settled_retreat(node, core, before, normal, dist, trace):
+@@ -237,7 +244,9 @@
+         node.create_subscription(Int32, args.press_topic, lambda m: press_evt.append(int(m.data)), 10)
+         print(f"[bridge] targets switch on {args.press_topic} (distance only warns)")
+     si, hold, k_tgt, reached = 0, 0, 0, []
+-    op = OP.TopicOperator(node) if args.operator_topic else (OP.OperatorInput() if args.operator else None)
++    mock_loop = args.mock and args.persistent and args.operator_topic
++    op = (OP.TopicOperator(node, on_decision=node.send_zero if mock_loop else None)
++          if args.operator_topic else (OP.OperatorInput() if args.operator else None))
+     import json
+     from std_msgs.msg import String
+     status_pub = node.create_publisher(String, "/rl_supervisor/status", 10)
+@@ -324,7 +333,13 @@
+                 node.get_logger().error(f"[wall] {d_w} - end of run")
+                 break
+             out = (out + " " + d_w).strip()
+-        out = (out + " " + node.output(v, w, q)).strip()
++        # spin_once/wait_until may already have processed the terminal decision.
++        ev = op.poll() if op else None
++        if mock_loop and ev is not None:
++            v, w = np.zeros(3), np.zeros(3)
++            out = "operator zero"
++        else:
++            out = (out + " " + node.output(v, w, q)).strip()
+         if k == 0:
+             args.timeline.emit("first_output", send=bool(getattr(node, "send", False)))
+         if getattr(node, "fault", None):
+@@ -335,7 +350,6 @@
+             to_twist.resync()            # the arm did not get the plant's twist
+         dist = float(obs["target_distance"][0])
+         align = float(np.degrees(obs["eef_align_with_target"][0]))
+-        ev = op.poll() if op else None
+         if ev is not None:
+             args.timeline.emit("operator_received", decision=str(ev[0]))
+         publish_status(state="running", step=k, target=int(tgt), seq=[int(x) for x in seq], idx=si,
+diff --git a/ros2_bridge/robots/labpy.py b/ros2_bridge/robots/labpy.py
+--- a/ros2_bridge/robots/labpy.py
++++ b/ros2_bridge/robots/labpy.py
+@@ -99,9 +99,10 @@
+         if self.guard.tripped and self.fault is None:
+             self.fault = f"contact force {np.linalg.norm(self.guard.f):.0f} N >= {self.guard.f_stop:.0f} N"
+             self.send_zero()
+-        elif self.guard.active and self._cmd is not None and self._now() - self._cmd[3] < 0.2:
++        elif self.guard.active:
+             with self._lock:         # between policy steps (124 ms) the held twist would keep pushing
+-                self._send_cmd()
++                if self._cmd is not None and self._now() - self._cmd[3] < 0.2:
++                    self._send_cmd()
+ 
+     def start_output(self):
+         """Tare the wrench with the arm still. Motion without force data is refused."""
+@@ -229,6 +230,7 @@
+         self.tw_pub.publish(m)
+ 
+     def _send_zero_locked(self):
++        self._cmd = None  # a wrench callback must never replay a cancelled command
+         # all-zero message = the driver's stop path (zero twist, no 0.2 s coast)
+         if self.send:
+             self._publish(np.zeros(6))
+diff --git a/ros2_bridge/core/operator_input.py b/ros2_bridge/core/operator_input.py
+--- a/ros2_bridge/core/operator_input.py
++++ b/ros2_bridge/core/operator_input.py
+@@ -69,7 +69,8 @@
+ class TopicOperator:
+     """Same interface as OperatorInput, commands from std_msgs/String on `topic` (supervisor GUI)."""
+ 
+-    def __init__(self, node, topic="/rl_supervisor/cmd"):
++    def __init__(self, node, topic="/rl_supervisor/cmd", on_decision=None):
++        self.on_decision = on_decision
+         from std_msgs.msg import String
+         self.q = queue.Queue()
+         self.alive = True
+@@ -78,6 +79,8 @@
+     def _cb(self, msg):
+         ev = parse_cmd(msg.data)
+         if ev is not None:
++            if self.on_decision is not None:
++                self.on_decision()
+             self.q.put((ev, time.time()))
+ 
+     def poll(self):
+diff --git a/ros2_bridge/tools/test_flip_retreat.py b/ros2_bridge/tools/test_flip_retreat.py
+new file mode 100644
+--- /dev/null
++++ b/ros2_bridge/tools/test_flip_retreat.py
+@@ -0,0 +1,44 @@
++"""No ROS transport or hardware required."""
++from types import SimpleNamespace
++import threading
++import time
++import unittest
++from unittest.mock import Mock, patch
++
++import numpy as np
++from test_loop_worker import bridge
++from robots.labpy import LabPyRobot
++
++
++class StopTest(unittest.TestCase):
++    def test_zero_disarms_wrench_replay(self):
++        node = SimpleNamespace(_cmd=(None, None, None, 0.), send=True, _publish=Mock(),
++                               _lock=threading.Lock(), fault=None, _now=lambda: .01,
++                               guard=Mock(active=True, tripped=False), _send_cmd=Mock())
++        LabPyRobot._send_zero_locked(node)
++        self.assertIsNone(node._cmd)
++        np.testing.assert_array_equal(node._publish.call_args.args[0], np.zeros(6))
++        LabPyRobot._on_wrench(node, Mock())
++        node._send_cmd.assert_not_called()
++
++    def test_operator_stops_before_poll(self):
++        stop = Mock()
++        op = bridge.OP.TopicOperator(Mock(), on_decision=stop)
++        op._cb(SimpleNamespace(data='invalid'))
++        stop.assert_not_called()
++        op._cb(SimpleNamespace(data='pressed'))
++        stop.assert_called_once()
++        self.assertEqual(op.poll()[0], 'pressed')
++
++    def test_fault_or_stale_prevents_retreat(self):
++        for fault, age in [('force', 0.), (None, 1.)]:
++            node = Mock(js_stamp=time.time()-age, fault=fault)
++            with patch.object(bridge, 'rclpy'):
++                bridge.retreat(node, Mock(), np.eye(3), Mock(), .124, .1)
++            node.output.assert_not_called()
++            node.send_zero.assert_called_once()
++            self.assertTrue(node.fault)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/ros2_bridge/tools/dummy_loop.py b/ros2_bridge/tools/dummy_loop.py
+--- a/ros2_bridge/tools/dummy_loop.py
++++ b/ros2_bridge/tools/dummy_loop.py
+@@ -32,6 +32,8 @@
+     parser.add_argument('--retry', action='store_true')
+     parser.add_argument('--model', type=Path, help='PPO checkpoint for the isolated mock only')
+     parser.add_argument('--height', type=float, choices=(.20,.40,.62), default=.20)
++    parser.add_argument('--locked-pd', action='store_true',
++                        help='Disable mock integral torque with solver-locked fingers')
+     a = parser.parse_args()
+     if a.model is not None:
+         a.model = a.model.resolve(strict=True)
+@@ -58,6 +60,10 @@
+     # inside the solver too, so internal knuckle contacts cannot kick the wrist.
+     p.m.dof_armature[p.f_v] = 1000.
+     p.g_ctrl[:] = 0.
++    if a.locked_pd:
++        # The integral compensated for gripper chatter before the solver lock.
++        p.ki = 0.
++        print("MOCK locked fingers, PD only", flush=True)
+     p.set_q(p.q())
+     start_q = p.q()
+     for _ in range(round(1./p.dt)):

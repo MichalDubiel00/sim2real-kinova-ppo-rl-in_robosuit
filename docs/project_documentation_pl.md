@@ -1,6 +1,6 @@
 # Dokumentacja projektu: Uczenie ze wzmocnieniem manipulatora Kinova Gen3 — zadanie ButtonBoard (omniboard) w pipeline sim2real
 
-Stan na: 2026-07-07. Dokument roboczy pod pracę inżynierską — zawiera opis środowiska,
+Stan na 28.12.2026. Dokument roboczy pod pracę inżynierską — zawiera opis środowiska,
 decyzje projektowe z uzasadnieniami, przebieg eksperymentów oraz napotkane problemy
 techniczne wraz z rozwiązaniami.
 
@@ -8917,6 +8917,96 @@ Do ostatniego potwierdzenia upłynęło **375,3 s**. Przed pierwszą próbą min
 - Przy końcu B2.1 tracker podał zmianę (+12, −41, −4) mm. Kolejny Measure dał zmianę pozycji B0 o (+12, −38, −3) mm. To przesłanka ruchu względnego. Oba oszacowania korzystają z tej samej kamery, a zmiana yaw wpływa również na B0.
 - B3.1 zawiera 25 lokalnych minimów dystansu przy wyrazistości co najmniej 45 mm i odstępie co najmniej 6 próbek (SciPy `find_peaks(-distance_mm, prominence=45, distance=6)`). To miara oscylacji, nie liczba fizycznych kontaktów. W treningu ponowienie następowało po 400 krokach. Na sprzęcie operator zakończył tę próbę po 678 statusach. Między pomiarami przed B3.1 i B3.2 położenie B0 zmieniło się o około 3 mm.
 - Film B4.1 sugeruje docisk okolicą nadgarstka. Miejsce kontaktu jest częściowo zasłonięte. Zaliczyć potwierdzenie operatora, jakość kontaktu oznaczyć jako niezweryfikowaną. Nie wyliczać liczby czystych wciśnięć z samych komend.
+
+### 6.111. Dotrenowanie P85GL i przebieg uczenia w TensorBoard (22–27.12.2026)
+
+**W walidacji E2 ukończył 144 ze 150 sekwencji B0–B4, ale na B3 żadne ze 146 świeżo zaliczonych wciśnięć nie spełniało obu warunków precyzji.** Dlatego osobno raportujemy ukończenie zadania, miejsce i sposób nacisku oraz wycofanie ramienia.
+
+Numeracja nawiązuje do rozdziałów 6.104–6.110 w wersji eksperymentalnej z commitu `416fef9`. Punktem odniesienia jest P85GL. W przejeździe 0010 z 22 grudnia operator potwierdził pięć różnych przycisków w sześciu próbach. Do ostatniego potwierdzenia minęło 375,3 s. Po każdym celu Spot może zmienić położenie, więc pętla ponawia pomiar tablicy. Pozycje `rl_start_flip_20/40/62` umożliwiają pomiar i rozpoczęcie ruchu z tej samej pozy przy trzech wysokościach podstawy.
+
+**Etapy A–D.** W A dobierano pozę startową do wysokości, w B dodano koszty związane z kontaktem, w C karę za brak postępu i odchodzenie od celu, w D większe zaburzenia w części epizodów. Kolejne etapy dziedziczyły wcześniejsze zmiany. Na odłożonych scenach z nowymi startami (ziarna 14000–14099, po 100 na wysokość) P85GL, C i D uzyskały odpowiednio 236, 263 i 277 ukończeń na 300. Mediany aktywnego ruchu wyniosły 34,0, 21,5 i 21,0 s. Pomiary i fizyczne powroty nie wchodzą do tych czasów.
+
+![TensorBoard A–D. W toku treningu rośnie udział pełnych sekwencji i spada liczba kroków na zaliczony przycisk.](img/flip_ef/tb_abcd.png)
+
+*Rys. 6.111a.* Od P85GL do D przybyło 50 036 736 kroków. Dolny wykres pokazuje medianę i 90. percentyl liczby kroków na zaliczony cel, z ponowieniami. Średnia z pierwszych 20 zapisanych median w A wynosiła 49,3 kroku, z ostatnich 20 w D wynosiła 33,0. Wygładzanie zaczyna się od nowa na granicy każdego etapu. Pominięto pojedynczy wpis przerwanego startu A. [PDF](img/flip_ef/tb_abcd.pdf)
+
+**Etap E.** Z C uruchomiono niezależnie E0 jako kontrolę dalszego treningu i E1 z dodatkową karą za nacisk poza końcówką i opuszką. E2 kontynuował E1, dodając koszty kąta i odległości od osi. Współczynnik uczenia wynosił 0,000015 dla E0 i E1 oraz 0,000010 dla E2. Dane zbierało osiem środowisk po 2048 kroków.
+
+| Etap | Start | Dodane kroki PPO | Zapisy treningowe | Oceny po 20 epizodów | Średnia skuteczność w ocenach | Zakres ocen |
+|---|---|---:|---:|---:|---:|---:|
+| E0 | C | 4 014 080 | 245 | 20 | 91,75% | 80–100% |
+| E1 | C | 4 014 080 | 245 | 20 | 92,25% | 85–100% |
+| E2 | E1 | 6 012 928 | 367 | 30 | 92,33% | 75–100% |
+
+![TensorBoard E0–E2. Skuteczność utrzymuje się blisko 90 procent, a poziom nagrody zmienia się po dodaniu kar.](img/flip_ef/tb_e.png)
+
+*Rys. 6.111b.* Każdy panel zaczyna się od początku danego etapu. Turkusowe linie pokazują `rollout/success_rate` i `rollout/ep_rew_mean` oraz ich średnie kroczące z 20 zapisów. Pomarańczowe punkty to `eval/success_rate` i `eval/mean_reward` co 200 tys. kroków. Jeden epizod zmienia wynik oceny o 5 punktów procentowych. [PDF](img/flip_ef/tb_e.pdf) · [Dane z TensorBoard](img/flip_ef/tensorboard.csv)
+
+Średnia z ocen okresowych różniła się między wariantami najwyżej o 0,58 punktu procentowego. Średnie z zapisów nagrody treningowej wyniosły 0,716, 0,625 i 0,546. Zmiana funkcji nagrody utrudnia bezpośrednie porównanie tych liczb. O jakości końcowych polityk więcej mówią wspólne sceny i metryki fizycznego kontaktu.
+
+### 6.112. Skuteczność i precyzja w 2250 epizodach (27–28.12.2026)
+
+Na każdy model przypadało 300 epizodów z losową kolejnością (ziarna 16000–16099) i 150 z kolejnością B0–B4 (17000–17049). Każde ziarno powtórzono na 20, 40 i 62 cm. W obrębie serii modele otrzymały tę samą geometrię początkową i kolejność celów. Horyzont wynosił 2000 kroków po 124 ms, opóźnienie akcji 0 kroków, próg przerwania 80 N. Symulacja modelowała powrót do pozy startowej i ponowny pomiar. Wyniki dotyczą końcowych checkpointów.
+
+| Model | 5/5 losowo | 5/5 B0–B4 | B0–B4 bez dodatkowych naruszeń | Precyzyjne wciśnięcia B0–B4 | W tym B3 |
+|---|---:|---:|---:|---:|---:|
+| C | 269/300 | 137/150 | 136/150 | 41/726 | 0/144 |
+| D | 265/300 | 141/150 | 140/150 | 43/725 | 0/142 |
+| E0 | 263/300 | 133/150 | 128/150 | 39/719 | 1/141 |
+| E1 | 266/300 | 140/150 | 138/150 | 49/724 | 2/143 |
+| E2 | 268/300 | 144/150 | 143/150 | 51/738 | 0/146 |
+
+Kolumna „bez dodatkowych naruszeń” wymaga pięciu nowych zatrzaśnięć bez ponowienia, przerwania siłowego, kontaktu ze Spotem ani ostrzeżenia na modelowanym powrocie. Dwie ostatnie kolumny liczą pojedyncze świeżo zaliczone wciśnięcia. Przerwanie sekwencji może zmniejszyć liczbę prób na dalszych przyciskach.
+
+**Robocza definicja precyzji** wymaga jednocześnie odchyłki wypadkowego nacisku od osi ≤10 mm oraz ponad połowy impulsu osiowego od końcówki palca i opuszki łącznie. Odchyłkę ważymy impulsem do pierwszego fizycznego zatrzaśnięcia. Dystans punktu chwytaka wyznaczony z kinematyki nie mierzy miejsca nacisku. Kąt raportujemy pomocniczo. W ręcznych próbach na sprzęcie 3 grudnia B0 zatrzasnął się 7/7 razy przy kątach do 52°, a 4 grudnia B1 i B2 łącznie 11/11 razy przy 10–73° (6.91 i 6.99). Te obserwacje nie uzasadniają obowiązkowej granicy 15°.
+
+![Udział wciśnięć z przewagą końcówki i opuszki oraz udział spełniający dodatkowo próg 10 mm. Najniższe wyniki dotyczą B3.](img/flip_ef/contact_fixed.png)
+
+*Rys. 6.112.* Stała kolejność celów. Skale kolorów różnią się między panelami. Komórki podają odsetki wśród świeżo zaliczonych wciśnięć danego przycisku. [PDF](img/flip_ef/contact_fixed.pdf) · [Liczności i progi 10, 15 i 20 mm](img/flip_ef/contacts.csv)
+
+**Wniosek.** W obu seriach łącznie nowe kryterium spełniło 668/10 565 wciśnięć (6,32%), w tym 8/2087 na B3 (0,38%). Żaden epizod nie spełnił go na wszystkich pięciu celach. W E2 przy stałej kolejności mediana odchyłki na B3 wyniosła 21,09 mm przy promieniu grzybka 22 mm. Dwa trafienia w promieniu 10 mm i dziewięć z przewagą końcówki i opuszki to rozłączne grupy. Skuteczność zadaniowa pozostała wysoka, lecz sposób nacisku na B3 nadal wymaga poprawy.
+
+### 6.113. Kontrola P85GL na atrapie ROS 2 i pilot F10 (28.12.2026)
+
+Pętlę ROS 2 oceniano osobno. Do ukończenia wymagano pięciu fizycznych zatrzaśnięć właściwych przycisków i pięciu potwierdzonych wycofań. Na każdą komórkę przypadają tylko dwa przebiegi. Wspólny wariant mostu miał progi siły 28,5/50/80 N i zadane wycofanie 100 mm.
+
+| Model | 20 cm | 40 cm | 62 cm |
+|---|---:|---:|---:|
+| P85GL | 0/2 | 0/2 | 0/2 |
+| C | 0/2 | 0/2 | 0/2 |
+| D | 0/2 | 0/2 | 0/2 |
+| E0 | 2/2 | 0/2 | 0/2 |
+| E1 | 2/2 | 1/2 | 0/2 |
+| E2 | 1/2 | 0/2 | 0/2 |
+
+P85GL na 20 cm raz zatrzasnął pięć przycisków, ale wycofał się prawidłowo po czterech. Na 62 cm raz przeszedł B0 z wycofaniem. W C–E na tej wysokości wszystkie próby zakończyły się na B0. Niepowodzenia dotyczą też modelu sprawdzonego na sprzęcie. Taka próba nie rozdziela wpływu polityki, mostu i dynamiki atrapy.
+
+**Diagnostyka wycofania.** W 24 nieukończonych biegach C–E po osiem przerwań przypadało na limit siły podczas sterowania, limit przy powrocie i brak potwierdzenia wycofania. W siedmiu z ostatnich ośmiu ramię wciąż się poruszało. Po zmianie obsługi komendy zerowej w kopii mostu P85GL uzyskał 15 potwierdzonych wycofań przy 21 zatrzaskach wobec 8 przy 13 wcześniej. Obie serie zakończyły się wynikiem 0/6.
+
+W kontrolowanych próbach bez PPO po dłuższym docisku ruch w ciągu 0,65 s od zadania zera wynosił 4,26–78,93 mm. Po wyłączeniu członu całkującego regulatora atrapy wynosił 0,17–0,27 mm. W trzech kolejnych biegach P85GL z tą zmianą potwierdzono wszystkie 10 rozpoczętych wycofań. Każdy bieg przerwał limit siły na B3 lub B4. Szczyty 105,25–194,39 N dotyczą symulatora. Brakuje kalibracji pozwalającej przeliczyć je na siły na ramieniu.
+
+**Pilot F10.** Od C wykonano na laptopie jedną partię 16 384 kroków PPO z twardą bramką precyzji i bez składników nagrody za kąt. Pierwsze zatrzaśnięcie poza kryterium kończyło epizod bez premii. Bramka zaakceptowała 15/343 świeżych zatrzaśnięć, w tym zero na B3. W 334 ukończonych epizodach nie było 5/5. TensorBoard zawiera jeden zapis treningowy i żadnej oceny okresowej. To próba działania bramki przed oceną nowej polityki.
+
+**Dalsze prace.** Sprawdzić stopniowe zmniejszanie promienia 20 → 15 → 10 mm przy zachowaniu przewagi końcówki i opuszki. Równolegle sprawdzić geometrię kontaktu na B3 i dynamikę podejścia do B3/B4. P85GL pozostaje punktem odniesienia w laboratorium. Żadnej zmiany nie wdrożono na sprzęt. [Raport kontroli, logi i ograniczenia odtwarzania na dwóch komputerach](FLIP_F_kontrola_20261228.md).
+
+### 6.114. Chwytak w symulacji nie jest zamknięty jak w laboratorium (28.12.2026)
+
+**Problem.** Mediana odchyłki nacisku od osi grzybka wynosi ok. 20 mm niezależnie od kąta podejścia. Przy podejściu do 15° było to 19,8 mm (12% ≤10 mm), przy 60–90° 20,9 mm (3%). Korelacja odchyłki z kątem wynosi 0,12. Dane obejmują 10 565 zaliczonych wciśnięć z §6.112. Taki wynik wskazywał na geometrię chwytaka, a nie na błąd celowania.
+
+**Przyczyna.** Model `Robotiq85Gripper` w robosuite nie zawiera więzów mechanizmu czworoboku. Napędzane są tylko dwa stawy (`finger_joint`, `right_outer_knuckle_joint`), a stawy pośrednie (`inner_knuckle`, `inner_finger`) obracają się swobodnie. Przy wymuszonym zamknięciu (`force_gripper_closed`) napęd dochodzi do ok. 0,41 z 0,8 rad, a palce składają się niesymetrycznie i inaczej w każdym epizodzie. W 30 epizodach E2 z kolejnością B0–B4 lewa końcówka palca leżała średnio 12,8 ± 10,4 mm w poprzek i −17,4 ± 12,3 mm wzdłuż osi od punktu chwytu, w zakresie od −5 do +43 mm w poprzek. Dla P85GL zakres wyniósł od −64 do +50 mm. Grzybka dotyka więc palec ustawiony przypadkowo, zwykle jego rant (promień kontaktu 21–22 mm przy promieniu grzybka 22 mm). Punkt chwytu przy kontakcie leżał średnio 26 mm (E2) i 36 mm (P85GL) od osi grzybka.
+
+**Laboratorium.** W bagu `2026-12-23_0010_p85gl` (394 s, 766 738 próbek) `finger_joint` przez cały czas wynosił 0,78952 rad, także przy sile narzędzia do 75,1 N. Pozostałe stawy chwytaka są dokładnymi kopiami tej wartości, ponieważ sterownik publikuje jedną pozycję silnika. Bag pokazuje więc, że napęd nie ustępuje pod obciążeniem. Nie pokazuje ugięcia biernego mechanizmu palców. W pozycji zamkniętej końcówki prawdziwego 2F-85 stykają się na osi chwytu. W tym samym przejeździe most zgłaszał w chwili potwierdzenia odległość punktu chwytu od celu 27, 37, 72, 35 i 76 mm (B0–B4). Wciśnięcia wykonywały więc boki palców i korpus chwytaka, a B4 według filmu okolica nadgarstka. Jest to zgodne z zachowaniem polityki w symulacji bez blokady.
+
+**Blokada kinematyczna.** W kopii eksperymentalnej środowiska dodano opcję `gripper_lock_q`. W każdym kroku fizyki ustawia ona stawy chwytaka według mimiki 2F-85 (knuckle +q, inner finger −q) i zeruje ich prędkości. Domyślnie jest wyłączona. Przy q = 0,8 szczelina między opuszkami wynosi 0,9 mm, a końcówki leżą ±3,9 mm od osi bez rozrzutu. Wartość ta odpowiada 0,7895 rad zmierzonym na sprzęcie. Bez ponownego treningu wyniki wynoszą (30 epizodów, kolejność B0–B4, progi siły 28,5/50/80 N):
+
+| Model | Zatrzaśnięte bez blokady | Z blokadą 0,8 | Sprzęt 22.12 |
+|---|---:|---:|---:|
+| E2 | 147/150 | 26/150 | — |
+| P85GL | 142/150 | 15/150 | 5/5 przycisków w 6 próbach |
+
+Z blokadą epizody kończą się po 19–29 krokach przerwaniem siłowym na pierwszym przycisku (szczyty 90–297 N). Na sprzęcie ta sama polityka P85GL miała szczyty 62–75 N. Swobodne stawy palców działały w symulacji jak sprężyna. Sztywna blokada usuwa ją całkowicie, więc jest surowsza od rzeczywistego układu, w którym podatność zapewniają admitancja Kortexa, tablica i Spot.
+
+**Wniosek.** Polityki od P85GL do E2 nauczyły się naciskać dowolną częścią chwytaka. Ten sam sposób nacisku widać na sprzęcie. Kryterium promienia z §6.112 nie jest osiągalne, dopóki palce w symulacji nie są ustawione jak w laboratorium. Bramka F10 w obecnej scenie wymagałaby trafienia środkiem przypadkowo wygiętym palcem. Następny krok: zamknięty chwytak z podatnością (sprężyna i tłumienie wokół q = 0,8 zamiast nadpisywania kątów). Sztywność należy dobrać tak, aby końcówki pozostały przy osi, a P85GL osiągał w symulacji szczyty sił zbliżone do sprzętowych. Dopiero na tej scenie ma sens dotrenowanie z kryterium promienia. [Skrypty i wyniki](../experiments/gripper_lock_20261228/)
 
 ## 7. Napotkane problemy techniczne i rozwiązania
 

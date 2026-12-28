@@ -1,0 +1,609 @@
+diff --git a/training/flip_env.py b/training/flip_env.py
+--- a/training/flip_env.py
++++ b/training/flip_env.py
+@@ -9,11 +9,15 @@
+ from training import train_board as base
+ from stable_baselines3.common.monitor import Monitor
+ from ros2_bridge.core.flip_start import PROFILES
++from training.flip_e import precision_cost
+ 
+ 
+ class FlipBoard(base.ButtonBoardEnv):
++    precision = None
++
+     def __init__(self, *, experiment, **kwargs):
+         self.exp = experiment
++        self.precision = experiment.get('precision')
+         self.original = np.array(kwargs['init_qpos'])
+         self.normal_bias = kwargs['percep_pos_bias']
+         self.normal_shift = list(kwargs['loop_reset']['shift'])
+@@ -39,6 +43,12 @@
+         self.metrics = None
+         super()._reset_internal()
+         self.attempts = []
++        if self.precision is not None:
++            m = self.sim.model._model
++            self.tip_ids = {g for g in self._finger_geom_ids if 'fingertip' in m.geom(g).name}
++            self.pad_ids = {g for g in self._finger_geom_ids if 'fingerpad' in m.geom(g).name}
++            if len(self.tip_ids) != 2 or len(self.pad_ids) != 2:
++                raise ValueError('Unexpected finger geometries')
+         self._begin()
+ 
+     def _begin(self):
+@@ -50,6 +60,31 @@
+         self.away = False
+         self.previous = None
+         self.side = self.support = 0.
++        if self.precision is not None:
++            self.housing = 0.
++            self.metrics.update(tip_ns=0., pad_ns=0., housing_steps=0, fresh_latch=False,
++                                tip_pad_share=0., latch_axis_deg=None, latch_radius_mm=None)
++            self.latched_before = bool(self._btn_latched[self._target_btn()])
++
++    def _limited_integration(self, fn):
++        integrate = super()._limited_integration(fn)
++        if self.precision is None:
++            return integrate
++
++        def capture(*args, **kwargs):
++            result = integrate(*args, **kwargs)
++            s = self.metrics
++            if s is not None and not self.latched_before and not s['fresh_latch']:
++                t = self._target_btn()
++                if self._btn_latched[t]:
++                    self.latched_before = True
++                    if s['cap_ns'] > 0.:
++                        s.update(fresh_latch=True,
++                                 tip_pad_share=min(1., (s['tip_ns'] + s['pad_ns']) / s['cap_ns']),
++                                 latch_axis_deg=self._press_axis_err_deg(t),
++                                 latch_radius_mm=1000*s['radial_m_ns']/s['cap_ns'])
++            return result
++        return capture
+ 
+     def _update_force(self):
+         super()._update_force()
+@@ -61,7 +96,7 @@
+         axis = -np.asarray(self.BUTTON_FACES[t][1])
+         cap = self._cap_geom_ids[t]
+         f = np.empty(6)
+-        total = support = 0.
++        total = support = housing = 0.
+         moment = np.zeros(3)
+         for i in range(d.ncon):
+             c = d.contact[i]
+@@ -77,6 +112,8 @@
+             if not finger:
+                 support += np.linalg.norm(force)
+             if other != cap:
++                if self.precision is not None:
++                    housing += np.linalg.norm(force)
+                 continue
+             axial = max(0., float(force @ axis))
+             impulse = axial * self.model_timestep
+@@ -84,11 +121,18 @@
+             self.metrics['cap_ns'] += impulse
+             if finger:
+                 self.metrics['finger_ns'] += impulse
++                if self.precision is not None:
++                    if robot in self.tip_ids:
++                        self.metrics['tip_ns'] += impulse
++                    elif robot in self.pad_ids:
++                        self.metrics['pad_ns'] += impulse
+             delta = c.pos - d.site_xpos[self._btn_top_ids[t]]
+             moment += impulse * (delta - axis*(delta @ axis))
+         # Sum contact moments before taking the norm: symmetric loading is centred.
+         self.metrics['radial_m_ns'] += np.linalg.norm(moment)
+         self.support = max(self.support, support)
++        if self.precision is not None:
++            self.housing = max(self.housing, housing)
+         self.metrics['support_ns'] += support * self.model_timestep
+         self.metrics['peak_n'] = max(self.metrics['peak_n'], total)
+         if total >= 5.:
+@@ -115,6 +159,12 @@
+         arm = self.robots[0]
+         d = self.sim.data
+         dist = np.linalg.norm(d.site_xpos[arm.eef_site_id[arm.arms[0]]] - d.site_xpos[self._btn_top_ids[t]])
++        if self.precision is not None:
++            s['housing_steps'] += int(self.housing >= 5.)
++            cost += self.precision.get('housing_step', 0.) * (self.housing >= 5.)
++            self.housing = 0.
++            if dist < .12 and self.precision.get('near_axis_step'):
++                cost += self.precision['near_axis_step'] * (1. - dist/.12) * self._press_axis_err_deg(t)/90.
+         g = self.exp['stagnation']
+         if dist < self.best - g['progress_m']:
+             self.best, self.age = dist, 0
+@@ -138,6 +188,8 @@
+             angle = self._press_axis_err_deg(t)
+             s.update(target=int(t), pressed=pressed, finger_share=share, radial_mm=radial, axis_deg=angle)
+             self.attempts.append(s.copy())
++            if self.precision:
++                cost += precision_cost(s, self.precision)
+             if pressed and c:
+                 cost += c['finger_share']*(1-share)
+                 cost += c['centre']*min(1., radial/22 if radial is not None else 1.)
+diff --git a/training/flip_train.py b/training/flip_train.py
+--- a/training/flip_train.py
++++ b/training/flip_train.py
+@@ -37,10 +37,10 @@
+     return cfg
+ 
+ 
+-def main():
++def main(experiment=None):
+     parser = argparse.ArgumentParser(description=__doc__)
+-    parser.add_argument('stage', choices=list('ABCD'))
+-    parser.add_argument('--root', type=Path, default=ROOT/'logs/flip_abcd')
++    parser.add_argument('stage', choices=list('ABCD') if experiment is None else list(experiment['stages']))
++    parser.add_argument('--root', type=Path, default=ROOT/'logs'/('flip_abcd' if experiment is None else 'flip_e'))
+     parser.add_argument('--envs', type=int, default=8, choices=[1,2,4,8,16])
+     parser.add_argument('--smoke', action='store_true')
+     args = parser.parse_args()
+@@ -50,10 +50,22 @@
+     out.mkdir(parents=True, exist_ok=True)
+     lock = (root/'active.lock').open('a')
+     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+-    parent = BASE if stage == 'A' else root/chr(ord(stage)-1)/'ppo_board_final.zip'
++    if experiment is None:
++        parent = BASE if stage == 'A' else root/chr(ord(stage)-1)/'ppo_board_final.zip'
++        cfg = settings(stage)
++    else:
++        import hashlib
++        spec = experiment['stages'][stage]
++        parent = (ROOT / 'models/arm_p85gl_flip_C.zip' if spec['parent'] == 'C'
++                  else root / spec['parent'] / 'ppo_board_final.zip')
++        cfg = settings('C')
++        cfg.update(total_timesteps=spec['steps'], learning_rate=spec['learning_rate'])
++        cfg['experiment']['precision'] = spec['precision']
++        cfg['parent_sha256'] = hashlib.sha256(parent.read_bytes()).hexdigest()
++        if spec['parent'] == 'C' and cfg['parent_sha256'] != experiment['parent_sha256']:
++            raise RuntimeError('Unexpected C checkpoint')
+     if not parent.exists():
+         raise SystemExit(f'Missing parent {parent}')
+-    cfg = settings(stage)
+     cfg.update(log_dir=str(out), tensorboard_log=str(out/'tb'),
+                n_envs=args.envs, n_steps=16384//args.envs)
+     if args.smoke:
+diff --git a/training/flip_e.py b/training/flip_e.py
+new file mode 100644
+--- /dev/null
++++ b/training/flip_e.py
+@@ -0,0 +1,23 @@
++"""Train an E variant from the C checkpoint. Usage: python -m training.flip_e E0."""
++import yaml
++
++from training.flip_train import CONFIG, main
++
++
++def plan():
++    return yaml.safe_load((CONFIG / 'flip_e.yaml').read_text())
++
++
++def precision_cost(a, cfg):
++    """Terminal contact cost at physical activation, prior to reward normalisation."""
++    if not cfg or not a['pressed']:
++        return 0.
++    if not a['fresh_latch']:
++        return cfg['stale']
++    return (cfg['off_tip'] * (1. - a['tip_pad_share'])
++            + cfg.get('axis_90', 0.) * a['latch_axis_deg'] / 90.
++            + cfg.get('centre_edge', 0.) * min(1., a['latch_radius_mm'] / 22.)**2)
++
++
++if __name__ == '__main__':
++    main(plan())
+diff --git a/training/configs/flip_e.yaml b/training/configs/flip_e.yaml
+new file mode 100644
+--- /dev/null
++++ b/training/configs/flip_e.yaml
+@@ -0,0 +1,25 @@
++# Branches E0 and E1 start independently from C. Costs use unnormalised reward units.
++parent_sha256: 73db465295504eb5cad92a1cb9841b3d900385de32a6ee60d6ff74a02d086449
++stages:
++  E0:
++    parent: C
++    steps: 4000000
++    learning_rate: 0.000015
++    precision: {}
++  E1:
++    parent: C
++    steps: 4000000
++    learning_rate: 0.000015
++    precision: &contact
++      off_tip: 7.0
++      housing_step: 0.25
++      stale: 18.0
++  E2:
++    parent: E1
++    steps: 6000000
++    learning_rate: 0.00001
++    precision:
++      <<: *contact
++      axis_90: 5.0
++      centre_edge: 3.0
++      near_axis_step: 0.08
+diff --git a/training/eval_flip_e.py b/training/eval_flip_e.py
+new file mode 100644
+--- /dev/null
++++ b/training/eval_flip_e.py
+@@ -0,0 +1,162 @@
++"""E validation and C replay checks. Run with python -m training.eval_flip_e."""
++import argparse
++import csv
++import hashlib
++import json
++import multiprocessing as mp
++import statistics
++from pathlib import Path
++
++from training import eval_flip_starts as ev
++from training.flip_e import plan, precision_cost
++from training.flip_train import settings, ROOT
++from training.flip_env import LoggedGym
++from training.train_board import env_kwargs_from_cfg
++from stable_baselines3 import PPO
++import torch
++
++OUT = ROOT / 'logs/flip_e'
++POSES = json.loads((ROOT/'ros2_bridge/experiments/flip_start/poses.json').read_text())
++STARTS = [p for p in POSES if p[1] != 'original']
++MODELS = ['C', 'D', 'E0', 'E1', 'E2']
++
++
++def checkpoint(stage):
++    if stage in ('C', 'D'):
++        return ROOT/f'models/arm_p85gl_flip_{stage}.zip'
++    return OUT/'train'/stage/'ppo_board_final.zip'
++
++
++def initialize(stage, fixed, variant='E0'):
++    torch.set_num_threads(1)
++    cfg = settings('C')
++    cfg.update(action_delay_steps=0, random_order=not fixed)
++    cfg['experiment'].update(sample_starts=False, precision=plan()['stages'][variant]['precision'])
++    ev.env = LoggedGym(env_kwargs_from_cfg(cfg), cfg['experiment'])
++    ev.model = PPO.load(checkpoint(stage), device='cpu')
++    ev.check_paths = True
++
++
++def episode(job):
++    row = ev.episode(job)
++    row['order'] = ev.env._env._order
++    assert row['steps'] == sum(a['steps'] for a in row['attempts'])
++    assert len(row['paths']) == row['returns']
++    for a in row['attempts']:
++        assert 0 <= a['tip_pad_share'] <= 1
++        assert a['tip_ns'] + a['pad_ns'] <= a['finger_ns'] + 1e-8
++        assert a['finger_ns'] <= a['cap_ns'] + 1e-8
++    return row
++
++
++def check():
++    for stage in ('E0','E1','E2'):
++        initialize('C', False, stage)
++        row = episode((*STARTS[0], 14000))
++        assert row['steps'] == 205 and row['success'], row['steps']
++        a = next(a for a in row['attempts'] if a['target']==3)
++        assert a['fresh_latch'] and a['tip_pad_share'] == 0., a
++        costs = plan()['stages'][stage]['precision']
++        cost = precision_cost(a, costs)
++        if stage == 'E0':
++            assert cost == 0
++        elif stage == 'E1':
++            assert cost == 7.
++        else:
++            assert cost > 7.
++        print(stage, 'B3', a['latch_axis_deg'], a['tip_pad_share'], cost)
++        if stage != 'E2':
++            ev.env._env.close()
++    old = next(p for p in POSES if p[:2] == [.62,'original'])
++    anomaly = episode((*old,13083))
++    one, two = anomaly['attempts'][:2]
++    assert one['fresh_latch'] and not one['pressed']
++    assert two['pressed'] and not two['fresh_latch'] and precision_cost(two,costs) == costs['stale']
++    print('13083 stale retry correctly excluded')
++    ev.env._env.close()
++
++
++def validate(stage, mode, n):
++    fixed = mode == 'fixed'
++    first = 17000 if fixed else 16000
++    keys = [(h,name,q,seed) for seed in range(first,first+n) for h,name,q in STARTS]
++    out = OUT/'results'/f'{stage}_{mode}.jsonl'
++    out.parent.mkdir(exist_ok=True, parents=True)
++    sha = hashlib.sha256(checkpoint(stage).read_bytes()).hexdigest()
++    if not out.exists():
++        initialize(stage, fixed)
++        tmp = out.with_suffix('.partial')
++        with mp.get_context('fork').Pool(8) as pool, tmp.open('w') as stream:
++            for i, row in enumerate(pool.imap(episode, keys), 1):
++                print(json.dumps(dict(row, sha256=sha), allow_nan=False), file=stream, flush=True)
++                if i % 30 == 0:
++                    print(stage, mode, i, '/',len(keys), flush=True)
++        ev.env._env.close()
++        tmp.replace(out)
++    with out.open() as f:
++        rows = list(map(json.loads, f))
++    assert len(keys)==len(rows)
++    for (h,name,q,seed),r in zip(keys, rows):
++        assert (h,name,seed,sha)==(r['height'],r['name'],r['seed'],r['sha256'])
++        if fixed:
++            assert r['order']==list(range(5))
++    if stage != 'C':
++        with (out.parent/f'C_{mode}.jsonl').open() as f:
++            reference = list(map(json.loads, f))
++        assert len(rows)==len(reference)
++        for ref,row in zip(reference,rows):
++            assert all(ref[k]==row[k] for k in ('height','name','seed','layout','order'))
++    return rows
++
++
++def summary(stage, mode, rows):
++    for h in (None,.2,.4,.62):
++        group = [r for r in rows if h is None or r['height']==h]
++        success = [r for r in group if r['success']]
++        valid = [r for r in success if not r['trip'] and not r['spot'] and not r['retries']
++                 and all(p=='clear' for p in r['paths']) and len(r['attempts'])==5
++                 and all(a['fresh_latch'] for a in r['attempts'])]
++        clean = [r for r in valid if all(a['tip_pad_share']>.5 and not a['housing_steps']
++                 and not a['support_steps'] for a in r['attempts'])]
++        times = [r['steps']*.124 for r in success]
++        for b in (-1,0,1,2,3,4):
++            attempts = [a for r in group for a in r['attempts'] if b==-1 or a['target']==b]
++            presses = [a for a in attempts if a['pressed'] and a['fresh_latch']]
++            def med(key):
++                return round(statistics.median(a[key] for a in presses),3) if presses else None
++            yield dict(model=stage, mode=mode, height=h or 'all', button=b if b>=0 else 'all',
++                       episodes=len(group), success=len(success), valid_5=len(valid), clean_5=len(clean),
++                       trip=sum(r['trip'] for r in group), spot=sum(r['spot'] for r in group),
++                       retry=sum(r['retries'] for r in group),
++                       median_s=round(statistics.median(times),3) if times else None,
++                       p90_s=round(statistics.quantiles(times,n=10,method='inclusive')[-1],3) if len(times)>1 else None,
++                       attempts=len(attempts), pressed=len(presses),
++                       stale=sum(a['pressed'] and not a['fresh_latch'] for a in attempts),
++                       tip_majority=sum(a['tip_pad_share']>.5 for a in presses),
++                       near_normal_15=sum(a['latch_axis_deg']<=15. for a in presses),
++                       axis_deg=med('latch_axis_deg'), radial_mm=med('latch_radius_mm'), lateral_mm=med('lateral_mm'),
++                       support=sum(a['support_steps']>0 for a in attempts),
++                       housing=sum(a['housing_steps']>0 for a in attempts))
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('stage', choices=MODELS+['check'])
++    args = parser.parse_args()
++    if args.stage=='check':
++        return check()
++    records = []
++    for mode,n in [('random',100),('fixed',50)]:
++        records.extend(summary(args.stage,mode,validate(args.stage,mode,n)))
++    out = OUT/'results'/f'{args.stage}.csv'
++    with out.open('w') as f:
++        w = csv.DictWriter(f, fieldnames=records[0],lineterminator='\n')
++        w.writeheader()
++        w.writerows(records)
++    for r in records:
++        if r['height']==r['button']=='all':
++            print(r)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/ros2_bridge/tools/dummy_loop.py b/ros2_bridge/tools/dummy_loop.py
+--- a/ros2_bridge/tools/dummy_loop.py
++++ b/ros2_bridge/tools/dummy_loop.py
+@@ -1,6 +1,7 @@
+ """Full P85GL loop against MockLab. Only local FastDDS, unique remapped actuation topics."""
+ import argparse
+ import csv
++import hashlib
+ import json
+ import os
+ from pathlib import Path
+@@ -19,7 +20,7 @@
+ from std_msgs.msg import String, Bool
+ from mock_labpy import MockLab, POSES_DEG, SCENES
+ from search_flip import ObsCore, K, cb, lab
+-from core.flip_start import PROFILES
++from core.flip_start import select
+ from core.run_timing import Timeline
+ 
+ 
+@@ -29,7 +30,12 @@
+     parser.add_argument('--route', choices=['single','classic'], default='single')
+     parser.add_argument('--domain', type=int, default=186)
+     parser.add_argument('--retry', action='store_true')
++    parser.add_argument('--model', type=Path, help='PPO checkpoint for the isolated mock only')
++    parser.add_argument('--height', type=float, choices=(.20,.40,.62), default=.20)
+     a = parser.parse_args()
++    if a.model is not None:
++        a.model = a.model.resolve(strict=True)
++        print('POLICY', a.model, hashlib.sha256(a.model.read_bytes()).hexdigest(), flush=True)
+     a.out.mkdir(parents=True, exist_ok=False)
+     os.environ['ROS_DOMAIN_ID'] = str(a.domain)
+     prefix = '/fixture_' + uuid.uuid4().hex[:12]
+@@ -40,11 +46,11 @@
+                  'rl_supervisor/status','arm_d_bridge/heartbeat'):
+         remap += ['-r', f'/{name}:={prefix}/{name}']
+     rclpy.init(args=remap)
+-    profile = PROFILES[0]
++    profile = select(a.height)
+     single = a.route == 'single'
+     POSES_DEG[profile.name] = list(profile.degrees)
+     start = profile.name if single else 'rl_look'
+-    sim = MockLab(SimpleNamespace(scene='p85gl', plant='sim', start=start, base_height=.20,
++    sim = MockLab(SimpleNamespace(scene='p85gl', plant='sim', start=start, base_height=a.height,
+                                   dead=.06, tau=.065, v_cap=.2, w_cap=.349))
+     core = ObsCore(SCENES['p85gl'])
+     p = sim.p
+@@ -73,8 +79,41 @@
+     trace = Timeline.start(a.out)
+     decision = None
+     target = None
++    # Integrate at 500 Hz up to the physical latch, including the activation tick.
++    # The 24 ms samples in plant.csv can miss a short cap contact.
++    impulse = {}
++    contact_force = p._contact_force
++    def measure_load():
++        contact_force()
++        if target is None or target in p.pressed or sim.traj is not None:
++            return
++        axis = -np.asarray(p.env.BUTTON_FACES[target][1])
++        cap = p.env._cap_geom_ids[target]
++        for i in range(p.d.ncon):
++            c = p.d.contact[i]
++            g,h = c.geom
++            if p.rob_geom[g] == p.rob_geom[h]:
++                continue
++            if not p.rob_geom[g]:
++                g,h = h,g
++            if h != cap:
++                continue
++            f = np.zeros(6)
++            p.mj.mj_contactForce(p.m,p.d,i,f)
++            force = c.frame.reshape(3,3).T @ f[:3] * (1 if g == c.geom1 else -1)
++            name = p.m.geom(g).name
++            part = ('tip' if 'fingertip' in name else 'pad' if 'fingerpad' in name
++                    else 'side' if g in p.env._finger_geom_ids else 'other')
++            impulse[part] = impulse.get(part,0.) + max(0.,float(force @ axis))*p.dt
++    p._contact_force = measure_load
+     publish_press = p.on_press
+     def press(i):
++        total = sum(impulse.values())
++        intended = i == target and sim.traj is None
++        trace.emit('physical_latch', button=int(i), intended=intended,
++                   axis_deg=p.env._press_axis_err_deg(i), parts_ns=dict(impulse) if intended else {},
++                   tip_pad_share=(impulse.get('tip',0.)+impulse.get('pad',0.))/total
++                   if intended and total else None, force_n=float(np.linalg.norm(p.force)))
+         print('CONTACT',i,'finger',p.env._finger_on_cap(i),'force',np.linalg.norm(p.force),
+               'target',target,'during goto',sim.traj is not None,flush=True)
+         publish_press(i)
+@@ -160,7 +199,9 @@
+             raise RuntimeError('goto failed '+name)
+         trace.emit('goto_end',pose=name,ok=True)
+ 
+-    worker = subprocess.Popen([sys.executable,'-u','ros2_bridge/loop_worker.py',*remap],
++    entry = (['ros2_bridge/tools/dummy_policy.py',str(a.model)] if a.model is not None
++             else ['ros2_bridge/loop_worker.py'])
++    worker = subprocess.Popen([sys.executable,'-u',*entry,*remap],
+                               stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+     lines = queue.Queue()
+     def reader():
+@@ -196,6 +237,7 @@
+     try:
+         for target in range(5):
+             for retry in range(2 if a.retry else 1):
++                impulse.clear()
+                 trace.next_attempt(target)
+                 if trace.attempt>1:
+                     if not single:
+diff --git a/ros2_bridge/tools/dummy_policy.py b/ros2_bridge/tools/dummy_policy.py
+new file mode 100644
+--- /dev/null
++++ b/ros2_bridge/tools/dummy_policy.py
+@@ -0,0 +1,31 @@
++"""Private subprocess of dummy_loop. Keep alternate policies out of the GUI worker."""
++import os
++from pathlib import Path
++import re
++import sys
++
++
++def main():
++    policy = Path(sys.argv.pop(1)).resolve(strict=True)
++    if os.getenv('ROS_LOCALHOST_ONLY') != '1' or os.getenv('RMW_IMPLEMENTATION') != 'rmw_fastrtps_cpp':
++        raise ValueError('Local mock DDS required')
++    prefix = None
++    for topic in ('goto_position', 'joint_states', 'twist_controller/commands',
++                  'kinova_color', 'rl_supervisor/cmd', 'rl_supervisor/status'):
++        remaps = [arg for arg in sys.argv if arg.startswith('/'+topic+':=')]
++        if len(remaps) != 1:
++            raise ValueError('Missing unique remap for ' + topic)
++        name = remaps[0].split(':=')[1]
++        if prefix is None:
++            prefix = name.split('/')[1]
++        if not re.fullmatch('fixture_[a-f0-9]{12}', prefix) or name != f'/{prefix}/{topic}':
++            raise ValueError('Expected isolated mock topic')
++    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++    import loop_worker
++    scenes = loop_worker.bridge.SCENES
++    scenes['p85gl'] = dict(scenes['p85gl'], model=str(policy))
++    return loop_worker.main()
++
++
++if __name__ == '__main__':
++    sys.exit(main())
+diff --git a/ros2_bridge/tools/batch_dummy_e.py b/ros2_bridge/tools/batch_dummy_e.py
+new file mode 100644
+--- /dev/null
++++ b/ros2_bridge/tools/batch_dummy_e.py
+@@ -0,0 +1,70 @@
++"""After E training, compare all five checkpoints using only the isolated mock."""
++import csv
++import json
++import os
++from pathlib import Path
++import subprocess
++import sys
++import time
++
++from summarize_loop import summarize
++
++
++def run(root, stage, height, repeat):
++    out = root/'mock'/f'{stage}_{height}_{repeat}'
++    out.mkdir(exist_ok=True)
++    checkpoint = (Path(f'models/arm_p85gl_flip_{stage}.zip') if stage in ('C','D')
++                  else root/'train'/stage/'ppo_board_final.zip')
++    result = out/'result.json'
++    if result.exists():
++        return json.loads(result.read_text())
++    folder = out/str(time.time_ns())
++    command = ['timeout','-k','15','760',sys.executable,'-u','ros2_bridge/tools/dummy_loop.py',
++               str(folder),'--domain','187','--retry','--route','single','--height',str(height/100),
++               '--model',str(checkpoint)]
++    with folder.with_suffix('.log').open('w') as f:
++        rc = subprocess.run(command,stdout=f,stderr=subprocess.STDOUT).returncode
++    events = []
++    for path in folder.glob('loop_*.jsonl'):
++        for line in path.read_text().splitlines():
++            try:
++                events.append(json.loads(line))
++            except json.JSONDecodeError:
++                if rc == 0:
++                    raise
++    attempts = list(summarize(events))
++    latches = [e for e in events if e['event']=='physical_latch']
++    valid = [a for a in attempts if a['result']=='pressed' and a['retreat_ok'] and a['bridge_exit']==0]
++    complete = (rc==0 and [a['target'] for a in valid]==list(range(5))
++                and [e['button'] for e in latches if e['intended']]==list(range(5)))
++    row = dict(model=stage,height_cm=height,repeat=repeat,rc=rc,attempts=len(attempts),
++               latched=len(latches),confirmed_retreats=len(valid),complete=complete,
++               tip_majority=sum(e['intended'] and (e['tip_pad_share'] or 0.)>.5 for e in latches),
++               near_normal_15=sum(e['intended'] and e['axis_deg']<=15. for e in latches),
++               elapsed_s=round((events[-1]['mono_ns']-events[0]['mono_ns'])/1e9,3) if events else None,
++               log=str(folder.with_suffix('.log').relative_to(root)))
++    tmp = result.with_suffix('.tmp')
++    tmp.write_text(json.dumps(row,indent=2))
++    tmp.replace(result)
++    return row
++
++
++if __name__ == '__main__':
++    if os.getenv('ROS_LOCALHOST_ONLY')!='1' or os.getenv('ROS_DOMAIN_ID')!='187':
++        raise RuntimeError('Isolated local fixture required')
++    root = Path(sys.argv[1])
++    stages = ['C','D','E0','E1','E2']
++    with (root/'mock'/'summary.csv').open('w') as f:
++        writer = None
++        for rep in (1,2):
++            for height in (20,40,62):
++                for stage in (stages if rep==1 else stages[::-1]):
++                    row = run(root,stage,height,rep)
++                    print(row,flush=True)
++                    if writer is None:
++                        writer = csv.DictWriter(f, fieldnames=row,lineterminator='\n')
++                        writer.writeheader()
++                    writer.writerow(row)
++                    f.flush()
++                    if not row['attempts']:
++                        raise RuntimeError('Fixture failed before the first attempt, see ' + row['log'])
