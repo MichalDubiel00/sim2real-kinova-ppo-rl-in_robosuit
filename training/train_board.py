@@ -723,7 +723,7 @@ def env_kwargs_from_cfg(cfg):
     return env_kwargs
 
 
-def main():
+def main(eval_callback=EvalCallback):
     args = parse_args()
 
     with open(args.config) as f:
@@ -881,7 +881,7 @@ def main():
             save_path=os.path.join(log_dir, "checkpoints"),
             name_prefix="ppo_board",
         ),
-        EvalCallback(
+        eval_callback(
             eval_env,
             best_model_save_path=os.path.join(log_dir, "best_model"),
             log_path=os.path.join(log_dir, "eval"),

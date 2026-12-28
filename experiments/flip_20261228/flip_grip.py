@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import patch
 
-from training import eval_flip_e as fe, flip_env, eval_flip_starts as ev
+from training import eval_flip_e as fe, flip_env
 from training.flip_train import BASE
 import mujoco as mj
 import numpy as np
@@ -15,7 +15,10 @@ PREFIX = "gripper0_right_"
 SIDES = ("left", "right")
 JOINTS = ("finger_joint", "left_inner_finger_joint", "left_inner_knuckle_joint",
           "right_outer_knuckle_joint", "right_inner_finger_joint", "right_inner_knuckle_joint")
-CLOSED = np.array([.8, -.8, .8]*2)
+MEASURED = 0.7895196676254272
+MEASURED_MODES = ("raw79", "rigid79", "motor79", "tendon79", "pairs79")
+SIGNS = np.array([1., -1., 1.]*2)
+DRIVES = [0, 3]
 # Additional joint spring [Nm/rad], viscous damping [Nm s/rad].
 SPRINGS = {"soft": (20., .15), "medium": (60., .30), "firm": (120., .55)}
 
@@ -24,23 +27,28 @@ class GripBoard(flip_env.FlipBoard):
     def _load_model(self):
         super()._load_model()
         self.mode = self.exp["grip_mode"]
-        if self.mode not in (*SPRINGS, "aligned_lock"):
+        angle = MEASURED if self.mode in MEASURED_MODES else .8
+        self.closed = angle * SIGNS
+        self.spring = SPRINGS.get("firm" if self.mode == "motor79" else self.mode)
+        if self.mode in ("stock", "lock", "raw79"):
             return
         # Nominal q=[.8,-.8,.8] gives q1-3*q2+q3=4, outside the stock [-1,1].
         # Keep tendon stiffness and range width, centre both on the new rest pose.
-        for n in ("finger1_12_cpl", "finger2_12_cpl"):
+        tendons = () if self.mode == "pairs79" else ("finger1_12_cpl", "finger2_12_cpl")
+        for n in tendons:
             tendon = self.model.tendon.find(f"fixed[@name='{PREFIX}{n}']")
             if tendon is None:
                 raise ValueError(f"Unknown gripper tendon {n}")
-            tendon.set("range", "3 5")
-            tendon.set("springlength", "4")
+            length = 5 * angle
+            tendon.set("range", f"{length-1} {length+1}")
+            tendon.set("springlength", str(length))
         # At the nominal angle the two adjacent links overlap by 11.32 mm per side.
-        for side in SIDES:
+        for side in (() if self.mode == "tendon79" else SIDES):
             ET.SubElement(self.model.contact, "exclude", body1=PREFIX+side+"_inner_finger",
                           body2=PREFIX+side+"_inner_knuckle")
-        if self.mode in SPRINGS:
-            k, b = SPRINGS[self.mode]
-            for joint, rest in zip(JOINTS, CLOSED):
+        if self.spring:
+            k, b = self.spring
+            for joint, rest in zip(JOINTS, self.closed):
                 element = self.model.worldbody.find(f".//joint[@name='{PREFIX}{joint}']")
                 element.attrib.update(stiffness=str(k), damping=str(b), springref=str(rest))
 
@@ -53,11 +61,12 @@ class GripBoard(flip_env.FlipBoard):
         self.site = self.robots[0].eef_site_id["right"]
         self.latches = []
         self.snapshot = None
-        if self.mode in SPRINGS:
-            # Set the initial condition once. No overwrites during integration.
-            d.qpos[self.qg], d.qvel[self.vg] = CLOSED, 0.
+        if self.spring or self.mode in MEASURED_MODES:
+            # Give all measured-angle variants the same initial pose.
+            d.qpos[self.qg], d.qvel[self.vg] = self.closed, 0.
             self.sim.forward()
-            if not np.allclose(d.ten_length, 4.) or not np.allclose(m.qpos_spring[self.qg], CLOSED):
+            if self.spring and (not np.allclose(d.ten_length, 5*self.closed[0])
+                                or not np.allclose(m.qpos_spring[self.qg], self.closed)):
                 raise ValueError("Unexpected spring configuration")
 
     def tip_frame(self):
@@ -69,22 +78,23 @@ class GripBoard(flip_env.FlipBoard):
         def record(*args, **kwargs):
             d = self.sim.data._data
             save = getattr(self, "snapshot", None)
-            if save:
-                q = d.qpos.copy()  # MuJoCo collision coordinates precede integration
+            q = d.qpos.copy()  # MuJoCo collision coordinates precede integration
             result = integrate(*args, **kwargs)
             if self.metrics is None or not hasattr(self, "qg"):
                 return result
-            if self.mode in ("lock", "aligned_lock"):
-                d.qpos[self.qg], d.qvel[self.vg] = CLOSED, 0.
+            if self.mode == "motor79":
+                d.qpos[self.qg[DRIVES]], d.qvel[self.vg[DRIVES]] = MEASURED, 0.
+            elif self.mode in ("lock", "aligned_lock", *MEASURED_MODES):
+                d.qpos[self.qg], d.qvel[self.vg] = self.closed, 0.
             t = self._target_btn()
-            if self._btn_latched[t] and t not in self.latches:
+            if self.metrics["fresh_latch"] and t not in self.latches:
                 self.latches.append(t)
                 normal = np.asarray(self.BUTTON_FACES[t][1])
                 normal = normal/np.linalg.norm(normal)
                 delta = d.site_xpos[self.site]-d.site_xpos[self._btn_top_ids[t]]
                 aim = 1000*np.linalg.norm(delta-normal*(normal @ delta))
                 self.metrics.update(latch_aim_mm=float(aim), latch_tip_xyz_mm=self.tip_frame().tolist(),
-                                    latch_gripper_q=d.qpos[self.qg].tolist() if not save else q[self.qg].tolist())
+                                    latch_gripper_q=q[self.qg].tolist())
                 if save and t == save[1]:
                     path = save[0]
                     mj.mj_saveModel(self.sim.model._model, str(path.with_suffix(".mjb")), None)
@@ -107,9 +117,9 @@ def make(mode):
 
 def episode(job):
     model, mode, seed, height, capture = job
-    if mode not in envs:
-        envs[mode] = make(mode)
-    env = envs[mode]
+    if (mode, bool(height)) not in envs:
+        envs[mode, bool(height)] = make(mode)
+    env = envs[mode, bool(height)]
     e = env._env
     if height:
         h, name, pose = next(row for row in fe.STARTS if round(100*row[0]) == height)
@@ -151,7 +161,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("output", type=Path)
     cli.add_argument("--models", nargs="+", default=["P85GL","E2"], choices=["P85GL","E2","C","D"])
-    cli.add_argument("--modes", nargs="+", choices=["stock","lock","aligned_lock",*SPRINGS],
+    cli.add_argument("--modes", nargs="+", choices=["stock","lock","aligned_lock",*SPRINGS,*MEASURED_MODES],
                      default=["stock","lock","aligned_lock",*SPRINGS])
     cli.add_argument("--first", type=int, default=17000)
     cli.add_argument("--n", type=int, default=6)

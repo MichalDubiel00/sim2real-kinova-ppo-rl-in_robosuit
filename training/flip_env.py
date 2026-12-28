@@ -38,10 +38,18 @@ class FlipBoard(base.ButtonBoardEnv):
         shift = [0., d['max_return_shift_m']] if self.stress else self.normal_shift
         self.loop_reset = dict(self.loop_reset, shift=shift)
         super()._load_model()
+        if 'closed_tool' in self.exp:
+            from training.flip_tool import bake_closed_tool
+            if self.gripper_lock_q is not None or not self.force_gripper_closed or self.gripper_obs_const is None:
+                raise ValueError("Fixed tool requires the original constant observations and no kinematic lock")
+            bake_closed_tool(self.model, self.exp['closed_tool']['damping'])
 
     def _reset_internal(self):
         self.metrics = None
         super()._reset_internal()
+        if 'closed_tool' in self.exp:
+            from training.flip_tool import reset_channels
+            reset_channels(self)
         self.attempts = []
         if self.precision is not None:
             m = self.sim.model._model
@@ -79,6 +87,12 @@ class FlipBoard(base.ButtonBoardEnv):
                 if self._btn_latched[t]:
                     self.latched_before = True
                     if s['cap_ns'] > 0.:
+                        if 'closed_tool' in self.exp:
+                            d = self.sim.data
+                            pos = d.site_xpos[self.robots[0].eef_site_id["right"]]
+                            delta = pos - d.site_xpos[self._btn_top_ids[t]]
+                            normal = np.asarray(self.BUTTON_FACES[t][1])
+                            s['latch_aim_mm'] = 1000*np.linalg.norm(delta - normal*(normal @ delta))
                         s.update(fresh_latch=True,
                                  tip_pad_share=min(1., (s['tip_ns'] + s['pad_ns']) / s['cap_ns']),
                                  latch_axis_deg=self._press_axis_err_deg(t),

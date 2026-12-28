@@ -1,6 +1,10 @@
 # Skrót do nowej rozmowy • Kinova na Spocie • 28.12.2026
 
-Cel to pięć szybkich, prostopadłych wciśnięć końcówką chwytaka. Operator potwierdził wykonalność IK dla wszystkich pięciu celów. Po każdym wciśnięciu Spot może się przesunąć, więc pętla ponawia Measure. Nowe pozycje rl_start_flip_20/40/62 pozwalają mierzyć i startować z jednej pozycji. Do 4 stycznia 2027 tylko symulacja i atrapa. Nie zmieniać CLAUDE.md ani cudzych plików. Kod, logi i dokumentację trzymać oddzielnie.
+Cel to pięć skutecznych wciśnięć blisko środka grzybka z przewagą końcówki i opuszki. Kąt jest metryką pomocniczą. Operator potwierdził wykonalność IK dla wszystkich pięciu celów. Po każdym wciśnięciu Spot może się przesunąć, więc pętla ponawia Measure. Nowe pozycje rl_start_flip_20/40/62 pozwalają mierzyć i startować z jednej pozycji. Do 4 stycznia 2027 tylko symulacja i atrapa. Nie zmieniać CLAUDE.md ani cudzych plików. Kod, logi i dokumentację trzymać oddzielnie.
+
+## Aktualny stan F
+
+28.12 o 19:00 CET uruchomiono F od E2 na PC w `~/source/flip-f-closed-20261228`, sesja `flip`, okna `stage-F` i `F-log`. Stan w `logs/flip_f/status.txt`. Nie uruchamiać drugiego biegu. Nowy sztywny model narzędzia wykorzystuje kąt z baga i styk opuszek jako założenie. Przed uczeniem E2 uzyskał 24/24, ale tylko 6/120 precyzyjnych wciśnięć. To wynik kontroli E2. [Trening F i wykres sił](FLIP_F_start_20261228.md) · [Model startowy w Git](../models/arm_p85gl_flip_E2.zip)
 
 ## Punkt odniesienia
 
@@ -10,13 +14,15 @@ Cel to pięć szybkich, prostopadłych wciśnięć końcówką chwytaka. Operato
 
 ## Etap E
 
-PC `ssh michal@100.96.241.70`, katalog `~/source/flip-abcd-20261226`, sesja tmux `flip`. Opublikowane A–D są na gałęzi `experiments/flip-abcd-20261226`, commit `416fef9`. Laptop może być na starszym main. E uruchomiono 26.12 o 22:10 CET. E0 od C to 4 mln kroków kontroli. E1 od C to 4 mln z karą za nacisk poza końcówką i opuszką. E2 od E1 to 6 mln z dodatkowym kosztem kąta i odległości od środka. Mierzyć pierwszy fizyczny zatrzask, wykluczać zaliczenie starego po ponowieniu.
+PC `ssh michal@100.96.241.70`, katalog `~/source/flip-abcd-20261226`, sesja tmux `flip`. Opublikowane A–D są na gałęzi `experiments/flip-abcd-20261226`, commit `416fef9`. Kod etapu E i sondy chwytaka jest w `main` od `7ea71a9` na PC, laptopie i serwerze. Checkpoint E2 na laptopie jest w `logs/experiments/flip_e_20261228/train/E2/ppo_board_final.zip` poza Git. E uruchomiono 26.12 o 22:10 CET. E0 od C to 4 mln kroków kontroli. E1 od C to 4 mln z karą za nacisk poza końcówką i opuszką. E2 od E1 to 6 mln z dodatkowym kosztem kąta i odległości od środka. Mierzyć pierwszy fizyczny zatrzask, wykluczać zaliczenie starego po ponowieniu.
 
-Plan walidacji obejmuje 2250 epizodów C/D/E0/E1/E2 i 30 pełnych przebiegów ROS 2 na atrapie. Sprawdzać `logs/flip_e/status.txt`, `SHA256SUMS`, `results/*.csv` oraz `mock/status.txt` i `mock/summary.csv`. Rozdzielać 5/5, świeże wciśnięcia, jakość kontaktu, kąt, siłę, ponowienia i potwierdzone wycofania. Porównywać modele na zgodnych geometriach i kolejności celów. Nie uruchamiać ponownie pracującej kolejki.
+Zakończona walidacja obejmuje 2250 epizodów C/D/E0/E1/E2 i 30 pełnych przebiegów ROS 2 na atrapie. Sprawdzać `logs/flip_e/status.txt`, `SHA256SUMS`, `results/*.csv` oraz `mock/status.txt` i `mock/summary.csv`. Rozdzielać 5/5, świeże wciśnięcia, jakość kontaktu, kąt, siłę, ponowienia i potwierdzone wycofania. Porównywać modele na zgodnych geometriach i kolejności celów. Nie uruchamiać ponownie pracującej kolejki.
 
 ## Wyniki sprawdzone 28 grudnia
 
 Trening zakończony 27.12 o 18:49 CET, walidacja o 19:17, atrapa o 19:36. Sprawdzono sumy 18 plików, integralność trzech checkpointów E oraz zgodność początkowej geometrii i kolejności przycisków między modelami w każdej serii. E0 i E1 wykonały po 4 014 080 kroków, E2 kolejne 6 012 928 po E1.
+
+**Korekta po teście P85GL.** Ostatnia kolumna służy wyłącznie do diagnozy pętli ROS 2. P85GL uzyskał na atrapie po 0/2 na każdej wysokości, a w przejeździe 0010 operator potwierdził 5/5 przycisków w sześciu próbach. Warunki i jednostki oceny są różne. Wcześniejszy wniosek o problemie modeli C–E na podstawie atrapy jest nieaktualny. Z tej tabeli nie można wybrać modelu na sprzęt. [Kontrola P85GL i wykresy TensorBoard](FLIP_F_kontrola_20261228.md).
 
 | Model | Losowo 5/5 | B0–B4 5/5 | B0–B4 bez dodatkowych naruszeń¹ | B3 z przewagą końcówki i opuszki² | Atrapa 20 / 40 / 62 cm |
 |---|---:|---:|---:|---:|---:|
@@ -28,10 +34,12 @@ Trening zakończony 27.12 o 18:49 CET, walidacja o 19:17, atrapa o 19:36. Sprawd
 
 ¹ Wskaźnik valid_5 wymaga pięciu świeżych zatrzaśnięć bez ponowienia, przerwania siłowego, kontaktu ze Spotem i ostrzeżenia na modelowanym powrocie. ² Ponad połowa impulsu od końcówki i opuszki wśród świeżo zaliczonych wciśnięć B3 w stałej kolejności.
 
-W E2 przy stałej kolejności mediana kąta B3 wyniosła 67,3°, a mediana odległości od osi 21,1 mm przy promieniu 22 mm. Żadne z 146 zaliczonych B3 nie mieściło się w 15°. W całej walidacji 2250 epizodów nie uzyskano ani jednego 5/5 ze wszystkimi kątami do 15°. E2 poprawił udział końcówki na B1 względem C (115/149 wobec 92/149), ale obniżył go na B4 (50/144 wobec 73/137).
+W E2 przy stałej kolejności mediana kąta B3 wyniosła 67,3°, a mediana promienia nacisku 21,1 mm przy promieniu 22 mm. Żadne z 146 zaliczonych B3 nie mieściło się w 15°. W całej walidacji 2250 epizodów nie uzyskano ani jednego 5/5 ze wszystkimi kątami do 15°. E2 poprawił udział końcówki na B1 względem C (115/149 wobec 92/149), ale obniżył go na B4 (50/144 wobec 73/137).
 
 Atrapa zakończyła 6/30 pełnych sekwencji z potwierdzonymi wycofaniami. W siedmiu sekwencjach zatrzasnęło się pięć tarcz. W 8 przebiegach most zgłosił limit siły w trakcie sterowania, w 8 anulował powrót z powodu siły, a w 8 nie potwierdził wycofania. W 17 przebiegach szczyt siły w symulatorze osiągnął co najmniej 80 N. Przy 62 cm wszystkie 10 prób przerwano na B0. Maksymalny szczyt wyniósł 147,38 N. W E2 przy 40 cm po B0 jedno wycofanie zakończyło się odczytem −46,6 mm. Dwa powtórzenia na wariant nie wystarczają do wyboru modelu sprzętowego.
 
-Maksymalna różnica między zapisanym wynikiem Measure i nominalnym środkiem tablicy atrapy wynosiła około 1,1 mm. Kamera syntetyczna używa tej samej kalibracji co detektor. Ten test nie weryfikuje prawdziwej kamery. Następny krok to analiza B0 na 40 i 62 cm w fazach kontaktu, zatrzymania i wycofania z plików plant.csv na PC, przy niezmienionych limitach. Do porównania zachować E1, E2 oraz kontrolę E0. Nie wdrażać automatycznie.
+Maksymalna różnica między zapisanym wynikiem Measure i nominalnym środkiem tablicy atrapy wynosiła około 1,1 mm. Kamera syntetyczna używa tej samej kalibracji co detektor. Ten test nie weryfikuje prawdziwej kamery. W atrapie po wyłączeniu całkowania potwierdzono 10/10 rozpoczętych wycofań P85GL. Wszystkie trzy biegi przerwała siła. Zmiany mostu pozostały eksperymentalne.
+
+**Przed F.** Bag 0010 potwierdza stałą pozycję napędu 0,78952 rad. Pozostałe kanały odwzorowują ten sam sygnał. Blokada sześciu stawów w oryginalnym modelu powoduje konflikt z cięgnami i kolizje własne. Odtworzenie E2 wykazało na B3 medianę błędu celowania 32,1 mm przy 9/146 wciśnięć z przewagą końcówki i opuszki. Po kontroli mechanizmu rozpoczęto F z płynną premią. Twardą bramkę F10 odłożono. [Pomiary, render B3 i kryteria F](FLIP_grip_20261228.md).
 
 [Analiza 30 przebiegów](../logs/experiments/flip_e_20261228/mock_audit.csv) · [Dane walidacji](../logs/experiments/flip_e_20261228/results/) · [Modele E](../logs/experiments/flip_e_20261228/train/) · [Logi i osie czasu atrapy](../logs/experiments/flip_e_20261228/mock/). Te kopie są lokalne. Pełne dane są na PC w katalogu eksperymentu.

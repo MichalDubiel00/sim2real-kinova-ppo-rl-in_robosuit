@@ -14,6 +14,10 @@ def precision_cost(a, cfg):
         return 0.
     if not a['fresh_latch']:
         return cfg['stale']
+    if 'centre_bonus' in cfg:
+        # Continuous over a 10 mm band. Even a rim press keeps its original task bonus.
+        centre = max(0., min(1., .5 + (cfg['radius_mm'] - a['latch_radius_mm']) / 10.))
+        return -(cfg['centre_bonus'] * centre + cfg['tip_weight'] * a['tip_pad_share'])
     return (cfg['off_tip'] * (1. - a['tip_pad_share'])
             + cfg.get('axis_90', 0.) * a['latch_axis_deg'] / 90.
             + cfg.get('centre_edge', 0.) * min(1., a['latch_radius_mm'] / 22.)**2)

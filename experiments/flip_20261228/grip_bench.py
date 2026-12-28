@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import numpy as np
 import mujoco as mj
-from training.flip_grip import make, SPRINGS, CLOSED, SIDES
+from training.flip_grip import make, SPRINGS, DRIVES, SIDES
 
 
 def measure(mode):
@@ -15,6 +15,9 @@ def measure(mode):
     q0 = d.qpos.copy()
     fixed = np.setdiff1d(np.arange(m.nq), e.qg)
     vf = np.setdiff1d(np.arange(m.nv), e.vg)
+    if mode == "motor79":
+        fixed = np.r_[fixed, e.qg[DRIVES]]
+        vf = np.r_[vf, e.vg[DRIVES]]
     grip_act = np.asarray(e.robots[0]._ref_joint_gripper_actuator_indexes["right"])
     def advance(i, load):
         d.qfrc_applied[:] = 0.
@@ -28,7 +31,7 @@ def measure(mode):
         for direction, unit in (("axial",[0,0,-1]),("outward",[1-2*idx,0,0])):
             mj.mj_resetData(m,d)
             d.qpos[:]=q0
-            d.qpos[e.qg]=CLOSED
+            d.qpos[e.qg]=e.closed
             d.ctrl[grip_act]=.8
             mj.mj_forward(m,d)
             rest=e.tip_frame()[idx]
@@ -56,7 +59,7 @@ def measure(mode):
 
 if __name__ == "__main__":
     with Path(sys.argv[1]).open("x",newline="") as out:
-        for mode in ("stock",*SPRINGS):
+        for mode in ("stock",*SPRINGS,"motor79"):
             for row in measure(mode):
                 if out.tell()==0:
                     writer=csv.DictWriter(out,fieldnames=row,lineterminator="\n")

@@ -1,6 +1,8 @@
 # P85GL jako kontrola i próba zaliczania kontaktu palcami
 
-28 grudnia 2026. Wyłącznie symulacja i lokalna atrapa ROS 2. P85GL pozostaje punktem odniesienia dla laboratorium. Brak podstaw do wyboru E1 lub E2 na sprzęt. Poprzedni [skrót etapu E](FLIP_E_skrot_20261228.md) zachowuje wyniki sprzed kontroli.
+**Aktualizacja z 19:00 CET.** Po osobnej kontroli sztywnego narzędzia uruchomiono [trening F od E2](FLIP_F_start_20261228.md). Wyniki poniżej poprzedzają ten bieg.
+
+28 grudnia 2026. Wyłącznie symulacja i lokalna atrapa ROS 2. P85GL pozostaje punktem odniesienia dla laboratorium. Brak podstaw do wyboru E1 lub E2 na sprzęt. [Skrót etapu E](FLIP_E_skrot_20261228.md) uwzględnia już tę kontrolę. [Późniejsze pomiary chwytaka](FLIP_grip_20261228.md) zmieniają plan F.
 
 ## Główny wynik z 2250 epizodów
 
@@ -57,7 +59,9 @@ W [30 przebiegach C–E](../logs/experiments/flip_p85gl_20261228/previous.csv) s
 
 ## Wariant mostu do testów
 
-W kopii testowej odbiór decyzji operatora w aktywnej pętli atrapy natychmiast wysyła zero. Przed kolejnym poleceniem ruchu pętla sprawdza kolejkę decyzji. Zero kasuje bufor polecenia pod blokadą, także dla obsługi czujnika siły. Wycofanie przerywa się przy błędzie lub przeterminowanych danych o stawach. Nie wydłużano ruchu ani nie zmieniano progów.
+[Eksperymentalna poprawka](../experiments/flip_20261228/02_retreat.patch) ma dwie części. Tylko przy jednoczesnym `mock`, `persistent` i `operator_topic` obsługa poprawnej decyzji wysyła od razu zero i pomija kolejną komendę ruchu. We wszystkich trybach kopii testowej odczyt kolejki operatora następuje przed wysłaniem ruchu. Zero kasuje pod blokadą bufor `_cmd`, aby obsługa siły nie mogła ponowić komendy z ostatnich 200 ms. Wycofanie korzysta z zegara monotonicznego, skraca ostatnie oczekiwanie do pozostałego czasu, przerywa przy błędzie lub braku danych o stawach bądź ich wieku ponad 300 ms i wysyła zero w `finally`. Progi siły pozostały bez zmian.
+
+Wyłączenie całkowania przez `--locked-pd` dotyczy tylko regulatora atrapy. Bag 0010 nie dostarcza dowodu ponowienia anulowanej komendy przez most. Brak uzasadnienia do przeniesienia poprawki na ramię przed labem.
 
 | Wysokość | Wycofania przed zmianą | Po zmianie | Ostatni cel po zmianie |
 |---|---|---|---|
@@ -81,7 +85,7 @@ Na laptopie uruchomiono jeden zbiór 16 384 kroków PPO od C, przy czterech śro
 
 W 334 zakończonych epizodach zapisano 350 prób. Spośród 343 świeżych zatrzaśnięć bramka zaakceptowała 15 i odrzuciła 328. Zaakceptowane B0–B4 to kolejno 7, 2, 4, 0 i 2. Pozostałe 7 prób nie miało świeżego zatrzaśnięcia. Sprawdzono każdą zapisaną decyzję względem zadanego warunku i integralność checkpointu. Logi epizodów nie obejmują końcówek niezakończonych epizodów. Po zebraniu danych optymalizator zakończył aktualizację wcześniej z powodu KL. [Checkpoint F10](../logs/experiments/flip_p85gl_20261228/laptop/pilot/train/F10/ppo_board_final.zip) i [log PPO](../logs/experiments/flip_p85gl_20261228/laptop/pilot.log) dokumentują próbę techniczną. Nie wykonano walidacji skuteczności nowego checkpointu.
 
-Dalszy wariant do sprawdzenia to stopniowe zmniejszanie promienia 20 → 15 → 10 mm przy zachowaniu przewagi końcówki z opuszką. Dla pierwszego celu w losowych epizodach C takie progi akceptowałyby odpowiednio 104, 52 i 18 z 300 prób. Dla B3 nawet przy 20 mm C nie ma ani jednego trafienia w stałej kolejności. Dlatego warto równolegle zweryfikować geometrię palców na B3 i porównać start od E1, który ma tam 8/143 trafienia przy 20 mm. Ocenę 5/5 prowadzić również bez bramki treningowej na tych samych scenach. Umożliwi to wykrycie utraty zwykłej skuteczności.
+**Aktualizacja po pomiarach.** Wstrzymano propozycję wspólnej bramki 20 → 15 → 10 mm z wymogiem palców od początku. Najpierw trzeba zweryfikować scenę i ponownie oszacować częstość akceptacji. [Rozkład progów z 2250 epizodów i plan oceny F](FLIP_grip_20261228.md).
 
 ## Odtworzenie i ograniczenia
 

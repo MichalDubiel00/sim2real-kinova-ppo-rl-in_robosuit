@@ -1,0 +1,20 @@
+# Fixed tool in the training simulator only. Keep the E2 policy interface.
+root: flip_f
+parent_sha256: 5a776b47d8f120b0bea03eeb8d66a461230b6c5e9684a1527172d019429341f1
+stages:
+  F:
+    parent: E2
+    steps: 6000000
+    learning_rate: 0.00001
+    closed_tool: {damping: 1.0}
+    precision:
+      off_tip: 0.0
+      stale: 18.0
+      housing_step: 0.25
+      radius_mm: 20.0
+      centre_bonus: 6.0
+      tip_weight: 0.0
+    schedule:
+      - {start: 0,       radius_mm: 20.0, tip_weight: 0.0}
+      - {start: 2000000, radius_mm: 15.0, tip_weight: 3.0}
+      - {start: 4000000, radius_mm: 10.0, tip_weight: 6.0}
