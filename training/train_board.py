@@ -682,6 +682,7 @@ def env_kwargs_from_cfg(cfg):
         # reproduces the original 7DOF v4 scratch.
         force_gripper_closed=cfg.get("force_gripper_closed", True),
         gripper_obs_const=cfg.get("gripper_obs_const"),
+        gripper_lock_q=cfg.get("gripper_lock_q"),
         joint_range_margin_deg=cfg.get("joint_range_margin_deg", 0.0),
         finger_press_gate=cfg.get("finger_press_gate", True),
         # Straight press (docs 6.87); the curriculum overrides it in training envs.

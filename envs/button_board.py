@@ -126,6 +126,9 @@ class ButtonBoardEnv(ManipulationEnv):
                              the bridge applies the same filter (docs 6.73)
         obs_vel_scale:       factor on joint/gripper velocity observations; 20/control_freq
         gripper_obs_const:   [qpos6, qvel6] observed for the gripper instead of the simulated one
+        gripper_lock_q:      hold the Robotiq85 kinematically at this finger angle (0.8 = closed, pads
+                             touching on the grip axis as in the lab). The model has no linkage
+                             constraints, so a force-closed gripper folds asymmetrically. None = off.
                              (hardware: fingers closed and still; the closed sim fingers chatter
                              with velocities up to hundreds, docs 6.82). None = simulated.
         joint_range_margin_deg: limited arm joints lose this margin at both ends (the bridge keeps
@@ -221,6 +224,7 @@ class ButtonBoardEnv(ManipulationEnv):
         base_x_noise=0.0,
         obs_vel_scale=1.0,
         gripper_obs_const=None,
+        gripper_lock_q=None,
         joint_range_margin_deg=0.0,
         activation_depth=None,
         press_align_max_deg=None,
@@ -288,6 +292,7 @@ class ButtonBoardEnv(ManipulationEnv):
                                   (np.asarray(gripper_obs_const[0], dtype=np.float64),
                                    np.asarray(gripper_obs_const[1], dtype=np.float64)))
         self.joint_range_margin_deg = float(joint_range_margin_deg)
+        self.gripper_lock_q = None if gripper_lock_q is None else float(gripper_lock_q)
         self._base_x = base_x_offset
         self.activation_depth = (activation_depth if activation_depth is not None
                                  else self.ACTIVATION_DEPTH)
@@ -664,6 +669,16 @@ class ButtonBoardEnv(ManipulationEnv):
 
     def _setup_references(self):
         super()._setup_references()
+        self._grip_lock_idx = None
+        if self.gripper_lock_q is not None:
+            # 2F-85 mimic: knuckles +q, inner fingers -q (fingertips stay parallel)
+            m, q = self.sim.model, self.gripper_lock_q
+            sign = {"finger_joint": 1, "right_outer_knuckle_joint": 1, "left_inner_knuckle_joint": 1,
+                    "right_inner_knuckle_joint": 1, "left_inner_finger_joint": -1, "right_inner_finger_joint": -1}
+            ids = [m.joint_name2id(f"gripper0_right_{n}") for n in sign]
+            self._grip_lock_idx = (np.array([m.jnt_qposadr[i] for i in ids]),
+                                   np.array([m.jnt_dofadr[i] for i in ids]),
+                                   q * np.array(list(sign.values()), dtype=np.float64))
 
         self._btn_top_ids = [
             self.sim.model.site_name2id(f"btn{i}_button_top")
@@ -1231,6 +1246,10 @@ class ButtonBoardEnv(ManipulationEnv):
                         d.qvel[da] = min(float(d.qvel[da]), 0.0)
             if btn_ok and self.press_align_max_deg is not None and robots:
                 self._jam_misaligned_caps(d, robots[0])
+            g = getattr(self, "_grip_lock_idx", None)
+            if g is not None:
+                d.qpos[g[0]] = g[2]
+                d.qvel[g[1]] = 0.0
             return out
         return integrate
 
