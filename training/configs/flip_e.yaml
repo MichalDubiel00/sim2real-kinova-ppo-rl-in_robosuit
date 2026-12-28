@@ -1,0 +1,25 @@
+# Branches E0 and E1 start independently from C. Costs use unnormalised reward units.
+parent_sha256: 73db465295504eb5cad92a1cb9841b3d900385de32a6ee60d6ff74a02d086449
+stages:
+  E0:
+    parent: C
+    steps: 4000000
+    learning_rate: 0.000015
+    precision: {}
+  E1:
+    parent: C
+    steps: 4000000
+    learning_rate: 0.000015
+    precision: &contact
+      off_tip: 7.0
+      housing_step: 0.25
+      stale: 18.0
+  E2:
+    parent: E1
+    steps: 6000000
+    learning_rate: 0.00001
+    precision:
+      <<: *contact
+      axis_90: 5.0
+      centre_edge: 3.0
+      near_axis_step: 0.08

@@ -9,11 +9,15 @@ import numpy as np
 from training import train_board as base
 from stable_baselines3.common.monitor import Monitor
 from ros2_bridge.core.flip_start import PROFILES
+from training.flip_e import precision_cost
 
 
 class FlipBoard(base.ButtonBoardEnv):
+    precision = None
+
     def __init__(self, *, experiment, **kwargs):
         self.exp = experiment
+        self.precision = experiment.get('precision')
         self.original = np.array(kwargs['init_qpos'])
         self.normal_bias = kwargs['percep_pos_bias']
         self.normal_shift = list(kwargs['loop_reset']['shift'])
@@ -39,6 +43,12 @@ class FlipBoard(base.ButtonBoardEnv):
         self.metrics = None
         super()._reset_internal()
         self.attempts = []
+        if self.precision is not None:
+            m = self.sim.model._model
+            self.tip_ids = {g for g in self._finger_geom_ids if 'fingertip' in m.geom(g).name}
+            self.pad_ids = {g for g in self._finger_geom_ids if 'fingerpad' in m.geom(g).name}
+            if len(self.tip_ids) != 2 or len(self.pad_ids) != 2:
+                raise ValueError('Unexpected finger geometries')
         self._begin()
 
     def _begin(self):
@@ -50,6 +60,31 @@ class FlipBoard(base.ButtonBoardEnv):
         self.away = False
         self.previous = None
         self.side = self.support = 0.
+        if self.precision is not None:
+            self.housing = 0.
+            self.metrics.update(tip_ns=0., pad_ns=0., housing_steps=0, fresh_latch=False,
+                                tip_pad_share=0., latch_axis_deg=None, latch_radius_mm=None)
+            self.latched_before = bool(self._btn_latched[self._target_btn()])
+
+    def _limited_integration(self, fn):
+        integrate = super()._limited_integration(fn)
+        if self.precision is None:
+            return integrate
+
+        def capture(*args, **kwargs):
+            result = integrate(*args, **kwargs)
+            s = self.metrics
+            if s is not None and not self.latched_before and not s['fresh_latch']:
+                t = self._target_btn()
+                if self._btn_latched[t]:
+                    self.latched_before = True
+                    if s['cap_ns'] > 0.:
+                        s.update(fresh_latch=True,
+                                 tip_pad_share=min(1., (s['tip_ns'] + s['pad_ns']) / s['cap_ns']),
+                                 latch_axis_deg=self._press_axis_err_deg(t),
+                                 latch_radius_mm=1000*s['radial_m_ns']/s['cap_ns'])
+            return result
+        return capture
 
     def _update_force(self):
         super()._update_force()
@@ -61,7 +96,7 @@ class FlipBoard(base.ButtonBoardEnv):
         axis = -np.asarray(self.BUTTON_FACES[t][1])
         cap = self._cap_geom_ids[t]
         f = np.empty(6)
-        total = support = 0.
+        total = support = housing = 0.
         moment = np.zeros(3)
         for i in range(d.ncon):
             c = d.contact[i]
@@ -77,6 +112,8 @@ class FlipBoard(base.ButtonBoardEnv):
             if not finger:
                 support += np.linalg.norm(force)
             if other != cap:
+                if self.precision is not None:
+                    housing += np.linalg.norm(force)
                 continue
             axial = max(0., float(force @ axis))
             impulse = axial * self.model_timestep
@@ -84,11 +121,18 @@ class FlipBoard(base.ButtonBoardEnv):
             self.metrics['cap_ns'] += impulse
             if finger:
                 self.metrics['finger_ns'] += impulse
+                if self.precision is not None:
+                    if robot in self.tip_ids:
+                        self.metrics['tip_ns'] += impulse
+                    elif robot in self.pad_ids:
+                        self.metrics['pad_ns'] += impulse
             delta = c.pos - d.site_xpos[self._btn_top_ids[t]]
             moment += impulse * (delta - axis*(delta @ axis))
         # Sum contact moments before taking the norm: symmetric loading is centred.
         self.metrics['radial_m_ns'] += np.linalg.norm(moment)
         self.support = max(self.support, support)
+        if self.precision is not None:
+            self.housing = max(self.housing, housing)
         self.metrics['support_ns'] += support * self.model_timestep
         self.metrics['peak_n'] = max(self.metrics['peak_n'], total)
         if total >= 5.:
@@ -115,6 +159,12 @@ class FlipBoard(base.ButtonBoardEnv):
         arm = self.robots[0]
         d = self.sim.data
         dist = np.linalg.norm(d.site_xpos[arm.eef_site_id[arm.arms[0]]] - d.site_xpos[self._btn_top_ids[t]])
+        if self.precision is not None:
+            s['housing_steps'] += int(self.housing >= 5.)
+            cost += self.precision.get('housing_step', 0.) * (self.housing >= 5.)
+            self.housing = 0.
+            if dist < .12 and self.precision.get('near_axis_step'):
+                cost += self.precision['near_axis_step'] * (1. - dist/.12) * self._press_axis_err_deg(t)/90.
         g = self.exp['stagnation']
         if dist < self.best - g['progress_m']:
             self.best, self.age = dist, 0
@@ -138,6 +188,8 @@ class FlipBoard(base.ButtonBoardEnv):
             angle = self._press_axis_err_deg(t)
             s.update(target=int(t), pressed=pressed, finger_share=share, radial_mm=radial, axis_deg=angle)
             self.attempts.append(s.copy())
+            if self.precision:
+                cost += precision_cost(s, self.precision)
             if pressed and c:
                 cost += c['finger_share']*(1-share)
                 cost += c['centre']*min(1., radial/22 if radial is not None else 1.)

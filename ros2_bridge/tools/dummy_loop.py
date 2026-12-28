@@ -1,6 +1,7 @@
 """Full P85GL loop against MockLab. Only local FastDDS, unique remapped actuation topics."""
 import argparse
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,7 @@ from sensor_msgs.msg import Image, CameraInfo
 from std_msgs.msg import String, Bool
 from mock_labpy import MockLab, POSES_DEG, SCENES
 from search_flip import ObsCore, K, cb, lab
-from core.flip_start import PROFILES
+from core.flip_start import select
 from core.run_timing import Timeline
 
 
@@ -29,7 +30,12 @@ def main():
     parser.add_argument('--route', choices=['single','classic'], default='single')
     parser.add_argument('--domain', type=int, default=186)
     parser.add_argument('--retry', action='store_true')
+    parser.add_argument('--model', type=Path, help='PPO checkpoint for the isolated mock only')
+    parser.add_argument('--height', type=float, choices=(.20,.40,.62), default=.20)
     a = parser.parse_args()
+    if a.model is not None:
+        a.model = a.model.resolve(strict=True)
+        print('POLICY', a.model, hashlib.sha256(a.model.read_bytes()).hexdigest(), flush=True)
     a.out.mkdir(parents=True, exist_ok=False)
     os.environ['ROS_DOMAIN_ID'] = str(a.domain)
     prefix = '/fixture_' + uuid.uuid4().hex[:12]
@@ -40,11 +46,11 @@ def main():
                  'rl_supervisor/status','arm_d_bridge/heartbeat'):
         remap += ['-r', f'/{name}:={prefix}/{name}']
     rclpy.init(args=remap)
-    profile = PROFILES[0]
+    profile = select(a.height)
     single = a.route == 'single'
     POSES_DEG[profile.name] = list(profile.degrees)
     start = profile.name if single else 'rl_look'
-    sim = MockLab(SimpleNamespace(scene='p85gl', plant='sim', start=start, base_height=.20,
+    sim = MockLab(SimpleNamespace(scene='p85gl', plant='sim', start=start, base_height=a.height,
                                   dead=.06, tau=.065, v_cap=.2, w_cap=.349))
     core = ObsCore(SCENES['p85gl'])
     p = sim.p
@@ -73,8 +79,41 @@ def main():
     trace = Timeline.start(a.out)
     decision = None
     target = None
+    # Integrate at 500 Hz up to the physical latch, including the activation tick.
+    # The 24 ms samples in plant.csv can miss a short cap contact.
+    impulse = {}
+    contact_force = p._contact_force
+    def measure_load():
+        contact_force()
+        if target is None or target in p.pressed or sim.traj is not None:
+            return
+        axis = -np.asarray(p.env.BUTTON_FACES[target][1])
+        cap = p.env._cap_geom_ids[target]
+        for i in range(p.d.ncon):
+            c = p.d.contact[i]
+            g,h = c.geom
+            if p.rob_geom[g] == p.rob_geom[h]:
+                continue
+            if not p.rob_geom[g]:
+                g,h = h,g
+            if h != cap:
+                continue
+            f = np.zeros(6)
+            p.mj.mj_contactForce(p.m,p.d,i,f)
+            force = c.frame.reshape(3,3).T @ f[:3] * (1 if g == c.geom1 else -1)
+            name = p.m.geom(g).name
+            part = ('tip' if 'fingertip' in name else 'pad' if 'fingerpad' in name
+                    else 'side' if g in p.env._finger_geom_ids else 'other')
+            impulse[part] = impulse.get(part,0.) + max(0.,float(force @ axis))*p.dt
+    p._contact_force = measure_load
     publish_press = p.on_press
     def press(i):
+        total = sum(impulse.values())
+        intended = i == target and sim.traj is None
+        trace.emit('physical_latch', button=int(i), intended=intended,
+                   axis_deg=p.env._press_axis_err_deg(i), parts_ns=dict(impulse) if intended else {},
+                   tip_pad_share=(impulse.get('tip',0.)+impulse.get('pad',0.))/total
+                   if intended and total else None, force_n=float(np.linalg.norm(p.force)))
         print('CONTACT',i,'finger',p.env._finger_on_cap(i),'force',np.linalg.norm(p.force),
               'target',target,'during goto',sim.traj is not None,flush=True)
         publish_press(i)
@@ -160,7 +199,9 @@ def main():
             raise RuntimeError('goto failed '+name)
         trace.emit('goto_end',pose=name,ok=True)
 
-    worker = subprocess.Popen([sys.executable,'-u','ros2_bridge/loop_worker.py',*remap],
+    entry = (['ros2_bridge/tools/dummy_policy.py',str(a.model)] if a.model is not None
+             else ['ros2_bridge/loop_worker.py'])
+    worker = subprocess.Popen([sys.executable,'-u',*entry,*remap],
                               stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
     lines = queue.Queue()
     def reader():
@@ -196,6 +237,7 @@ def main():
     try:
         for target in range(5):
             for retry in range(2 if a.retry else 1):
+                impulse.clear()
                 trace.next_attempt(target)
                 if trace.attempt>1:
                     if not single:

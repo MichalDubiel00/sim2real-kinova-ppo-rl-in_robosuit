@@ -37,10 +37,10 @@ def settings(stage):
     return cfg
 
 
-def main():
+def main(experiment=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=list('ABCD'))
-    parser.add_argument('--root', type=Path, default=ROOT/'logs/flip_abcd')
+    parser.add_argument('stage', choices=list('ABCD') if experiment is None else list(experiment['stages']))
+    parser.add_argument('--root', type=Path, default=ROOT/'logs'/('flip_abcd' if experiment is None else 'flip_e'))
     parser.add_argument('--envs', type=int, default=8, choices=[1,2,4,8,16])
     parser.add_argument('--smoke', action='store_true')
     args = parser.parse_args()
@@ -50,10 +50,22 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     lock = (root/'active.lock').open('a')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    parent = BASE if stage == 'A' else root/chr(ord(stage)-1)/'ppo_board_final.zip'
+    if experiment is None:
+        parent = BASE if stage == 'A' else root/chr(ord(stage)-1)/'ppo_board_final.zip'
+        cfg = settings(stage)
+    else:
+        import hashlib
+        spec = experiment['stages'][stage]
+        parent = (ROOT / 'models/arm_p85gl_flip_C.zip' if spec['parent'] == 'C'
+                  else root / spec['parent'] / 'ppo_board_final.zip')
+        cfg = settings('C')
+        cfg.update(total_timesteps=spec['steps'], learning_rate=spec['learning_rate'])
+        cfg['experiment']['precision'] = spec['precision']
+        cfg['parent_sha256'] = hashlib.sha256(parent.read_bytes()).hexdigest()
+        if spec['parent'] == 'C' and cfg['parent_sha256'] != experiment['parent_sha256']:
+            raise RuntimeError('Unexpected C checkpoint')
     if not parent.exists():
         raise SystemExit(f'Missing parent {parent}')
-    cfg = settings(stage)
     cfg.update(log_dir=str(out), tensorboard_log=str(out/'tb'),
                n_envs=args.envs, n_steps=16384//args.envs)
     if args.smoke:
